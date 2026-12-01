@@ -1,0 +1,389 @@
+import React, { useCallback, useEffect, useState } from "react";
+import {
+  Database,
+  FileSearch,
+  FileSpreadsheet,
+  History,
+  LayoutGrid,
+  ShieldCheck,
+} from "lucide-react";
+import { apiClient } from "./api/client";
+import { BaitAndSwitchTracker } from "./components/BaitAndSwitchTracker";
+import { BatchScanner } from "./components/BatchScanner";
+import { ForensicScanner } from "./components/ForensicScanner";
+import { HistoryDrawer } from "./components/HistoryDrawer";
+import { IndicatorsPanel } from "./components/IndicatorsPanel";
+import { InputHub } from "./components/InputHub";
+import { RiskGauge } from "./components/RiskGauge";
+import type {
+  AnalysisResponse,
+  BatchAnalysisResponse,
+  FollowUpResponse,
+  ForensicAnalysisResponse,
+  HealthResponse,
+  ListingSummary,
+} from "./types/jobshield";
+
+type WorkspaceTab = "single" | "forensic" | "batch";
+
+export const App: React.FC = () => {
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>("single");
+  const [health, setHealth] = useState<HealthResponse | null>(null);
+  const [analysis, setAnalysis] = useState<AnalysisResponse | null>(null);
+  const [forensicResult, setForensicResult] = useState<ForensicAnalysisResponse | null>(null);
+  const [batchResult, setBatchResult] = useState<BatchAnalysisResponse | null>(null);
+  const [followUpResult, setFollowUpResult] = useState<FollowUpResponse | null>(null);
+  const [listings, setListings] = useState<ListingSummary[]>([]);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [analyzing, setAnalyzing] = useState(false);
+  const [forensicLoading, setForensicLoading] = useState(false);
+  const [batchLoading, setBatchLoading] = useState(false);
+  const [trackingDrift, setTrackingDrift] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const refreshListings = useCallback(async () => {
+    try {
+      const res = await apiClient.listListings(30);
+      setListings(res.items);
+    } catch {
+      // ignore initial fetch failure before backend starts
+    }
+  }, []);
+
+  useEffect(() => {
+    apiClient
+      .health()
+      .then(setHealth)
+      .catch(() => setHealth(null));
+    refreshListings();
+  }, [refreshListings]);
+
+  const handleAnalyzeTextOrUrl = async (payload: {
+    mode: "url" | "text";
+    url?: string;
+    text?: string;
+    title?: string;
+    company_name?: string;
+  }) => {
+    setError(null);
+    setAnalyzing(true);
+    setFollowUpResult(null);
+    try {
+      const res = await apiClient.analyzeTextOrUrl({ ...payload, save_baseline: true });
+      setAnalysis(res);
+      await refreshListings();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Analysis failed");
+    } finally {
+      setAnalyzing(false);
+    }
+  };
+
+  const handleAnalyzePdf = async (file: File, title?: string, companyName?: string) => {
+    setError(null);
+    setAnalyzing(true);
+    setFollowUpResult(null);
+    try {
+      const res = await apiClient.analyzePdf(file, title, companyName);
+      setAnalysis(res);
+      await refreshListings();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "PDF analysis failed");
+    } finally {
+      setAnalyzing(false);
+    }
+  };
+
+  const handleAnalyzeForensic = async (file: File, listingId?: string) => {
+    setError(null);
+    setForensicLoading(true);
+    try {
+      const res = await apiClient.analyzeForensic(file, listingId);
+      setForensicResult(res);
+      await refreshListings();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Forensic analysis failed");
+    } finally {
+      setForensicLoading(false);
+    }
+  };
+
+  const handleAnalyzeBatch = async (file: File, useLlm: boolean) => {
+    setError(null);
+    setBatchLoading(true);
+    try {
+      const res = await apiClient.analyzeBatch(file, useLlm);
+      setBatchResult(res);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Batch scan failed");
+    } finally {
+      setBatchLoading(false);
+    }
+  };
+
+  const handleFollowUp = async (payload: {
+    listing_id: string;
+    follow_up_text: string;
+    channel: string;
+  }) => {
+    setError(null);
+    setTrackingDrift(true);
+    try {
+      const res = await apiClient.submitFollowUp(payload);
+      setFollowUpResult(res);
+      await refreshListings();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Follow-up drift analysis failed");
+    } finally {
+      setTrackingDrift(false);
+    }
+  };
+
+  const handleSelectListing = async (listingId: string) => {
+    setError(null);
+    setActiveTab("single");
+    try {
+      const detail = await apiClient.getListing(listingId);
+      setAnalysis({
+        listing_id: detail.id,
+        snapshot_id: null,
+        title: detail.title,
+        company_name: detail.company_name,
+        source_type: detail.source_type,
+        source_url: detail.source_url,
+        raw_text_preview: (detail.raw_text || "").slice(0, 600),
+        extracted_features: detail.extracted_features,
+        ml_result: detail.ml_result,
+        agent_trace: detail.agent_trace,
+        extraction_provider: "saved_baseline",
+      });
+      if (detail.follow_ups && detail.follow_ups.length > 0) {
+        const latest = detail.follow_ups[0];
+        setFollowUpResult({
+          follow_up_id: latest.id,
+          listing_id: detail.id,
+          channel: latest.channel,
+          drift_report: {
+            listing_id: detail.id,
+            baseline_fraud_prob: latest.baseline_fraud_prob,
+            new_fraud_prob: latest.new_fraud_prob,
+            prob_delta: latest.prob_delta,
+            baseline_risk_category: detail.risk_category,
+            new_risk_category:
+              latest.new_fraud_prob >= (detail.ml_result.threshold || 0.6994)
+                ? "High Risk"
+                : latest.new_fraud_prob >= (detail.ml_result.threshold || 0.6994) / 2
+                ? "Medium Risk"
+                : "Low Risk",
+            bait_and_switch_detected: latest.bait_and_switch_detected,
+            drift_severity: latest.drift_severity,
+            changed_fields: latest.changed_fields,
+            drift_reasons: latest.drift_reasons,
+            summary: latest.summary,
+            recommended_actions: [],
+          },
+          followup_features: detail.extracted_features,
+          followup_ml_result: detail.ml_result,
+          agent_trace: [],
+        });
+      } else {
+        setFollowUpResult(null);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load saved listing");
+    }
+  };
+
+  const handleDeleteListing = async (listingId: string) => {
+    try {
+      await apiClient.deleteListing(listingId);
+      if (analysis?.listing_id === listingId) {
+        setAnalysis(null);
+        setFollowUpResult(null);
+      }
+      await refreshListings();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete listing");
+    }
+  };
+
+  const handleReportScam = async (listingId: string, note: string) => {
+    await apiClient.submitReport({
+      listing_id: listingId,
+      report_type: "bait_and_switch_flag",
+      reporter_note: note,
+    });
+  };
+
+  const forensicAsAnalysis: AnalysisResponse | null = forensicResult
+    ? {
+        listing_id: forensicResult.listing_id,
+        snapshot_id: forensicResult.snapshot_id,
+        title: forensicResult.title,
+        company_name: forensicResult.company_name,
+        source_type: forensicResult.mime_type,
+        source_url: null,
+        raw_text_preview: forensicResult.forensic_report.extracted_text.slice(0, 600),
+        extracted_features: forensicResult.extracted_features,
+        ml_result: forensicResult.ml_result,
+        agent_trace: forensicResult.agent_trace,
+        extraction_provider: forensicResult.extraction_provider,
+      }
+    : null;
+
+  return (
+    <div className="app-shell">
+      <header className="top-bar">
+        <div className="brand">
+          <div className="brand-mark">
+            JS<span>//</span>
+          </div>
+          <div className="brand-text">
+            <h1>JobShield AI</h1>
+            <p>Fraud &amp; Bait-and-Switch Telemetry</p>
+          </div>
+        </div>
+
+        <div className="top-actions">
+          <span className="status-pill">
+            <span className={`dot ${health ? "" : "dot-warn"}`} />
+            {health
+              ? `${health.ml_engine.model_name ?? "XGBoost"} v${health.ml_engine.version ?? "1.0"}`
+              : "Connecting..."}
+          </span>
+          <span className="status-pill hide-mobile">
+            <Database size={13} />
+            {health?.database.backend ?? "pending"}
+          </span>
+          <button type="button" className="btn btn-sm" onClick={() => setDrawerOpen(true)}>
+            <History size={14} /> History ({listings.length})
+          </button>
+        </div>
+      </header>
+
+      {/* Desktop Navigation Pills */}
+      <nav className="desktop-nav" aria-label="Workspace Modules">
+        <button
+          type="button"
+          className={`nav-pill ${activeTab === "single" ? "active" : ""}`}
+          onClick={() => setActiveTab("single")}
+        >
+          <ShieldCheck size={15} /> Live Scanner &amp; Drift
+        </button>
+        <button
+          type="button"
+          className={`nav-pill ${activeTab === "forensic" ? "active" : ""}`}
+          onClick={() => setActiveTab("forensic")}
+        >
+          <FileSearch size={15} /> Forensic Analyzer
+        </button>
+        <button
+          type="button"
+          className={`nav-pill ${activeTab === "batch" ? "active" : ""}`}
+          onClick={() => setActiveTab("batch")}
+        >
+          <FileSpreadsheet size={15} /> Batch CSV Scanner
+        </button>
+      </nav>
+
+      {error && <div className="alert-error">{error}</div>}
+
+      {activeTab === "single" && (
+        <>
+          <div className="main-grid">
+            <InputHub
+              loading={analyzing}
+              onAnalyzeTextOrUrl={handleAnalyzeTextOrUrl}
+              onAnalyzePdf={handleAnalyzePdf}
+            />
+            <RiskGauge analysis={analysis} />
+          </div>
+
+          {analysis && (
+            <div className="results-grid">
+              <IndicatorsPanel analysis={analysis} />
+              <BaitAndSwitchTracker
+                analysis={analysis}
+                followUpResult={followUpResult}
+                loading={trackingDrift}
+                onSubmitFollowUp={handleFollowUp}
+                onReportScam={handleReportScam}
+              />
+            </div>
+          )}
+        </>
+      )}
+
+      {activeTab === "forensic" && (
+        <>
+          <div className="main-grid">
+            <ForensicScanner
+              loading={forensicLoading}
+              listings={listings}
+              result={forensicResult}
+              onAnalyzeForensic={handleAnalyzeForensic}
+            />
+            <RiskGauge analysis={forensicAsAnalysis} />
+          </div>
+          {forensicAsAnalysis && (
+            <div style={{ marginTop: 16 }}>
+              <IndicatorsPanel analysis={forensicAsAnalysis} />
+            </div>
+          )}
+        </>
+      )}
+
+      {activeTab === "batch" && (
+        <BatchScanner
+          loading={batchLoading}
+          result={batchResult}
+          onAnalyzeBatch={handleAnalyzeBatch}
+        />
+      )}
+
+      {/* Mobile Fixed Bottom Navigation Bar matching reference UI */}
+      <nav className="mobile-bottom-nav" aria-label="Mobile Navigation">
+        <button
+          type="button"
+          className={`mobile-nav-btn ${activeTab === "single" ? "active" : ""}`}
+          onClick={() => setActiveTab("single")}
+        >
+          <ShieldCheck size={18} />
+          <span>Live</span>
+        </button>
+        <button
+          type="button"
+          className={`mobile-nav-btn ${activeTab === "forensic" ? "active" : ""}`}
+          onClick={() => setActiveTab("forensic")}
+        >
+          <FileSearch size={18} />
+          <span>Forensic</span>
+        </button>
+        <button
+          type="button"
+          className={`mobile-nav-btn ${activeTab === "batch" ? "active" : ""}`}
+          onClick={() => setActiveTab("batch")}
+        >
+          <FileSpreadsheet size={18} />
+          <span>Batch</span>
+        </button>
+        <button
+          type="button"
+          className={`mobile-nav-btn ${drawerOpen ? "active" : ""}`}
+          onClick={() => setDrawerOpen(true)}
+        >
+          <LayoutGrid size={18} />
+          <span>History</span>
+        </button>
+      </nav>
+
+      <HistoryDrawer
+        open={drawerOpen}
+        items={listings}
+        onClose={() => setDrawerOpen(false)}
+        onSelect={handleSelectListing}
+        onDelete={handleDeleteListing}
+      />
+    </div>
+  );
+};

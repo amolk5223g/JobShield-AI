@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.venv/
+venv/
+env/
+
+# Environment & local DB
+.env
+*.db
+*.sqlite
+*.sqlite3
+
+# Frontend
+JobShield-AI/frontend/node_modules/
+JobShield-AI/frontend/dist/
+*.tsbuildinfo
+.vite/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

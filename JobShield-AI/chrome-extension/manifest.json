@@ -1,0 +1,30 @@
+{
+  "manifest_version": 3,
+  "name": "JobShield AI — Live Internship & Job Fraud Scanner",
+  "version": "1.0.0",
+  "description": "Scan authenticated LinkedIn, Internshala, Indeed, and Google Forms job postings for fraud and track Free-to-Paid bait-and-switch traps.",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "sidePanel",
+    "storage"
+  ],
+  "host_permissions": [
+    "http://localhost:8000/*",
+    "http://127.0.0.1:8000/*",
+    "https://*.linkedin.com/*",
+    "https://internshala.com/*",
+    "https://*.indeed.com/*",
+    "https://docs.google.com/forms/*",
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Scan Posting with JobShield AI"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  }
+}
