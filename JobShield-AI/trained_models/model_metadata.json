@@ -1,0 +1,57 @@
+{
+  "model_name": "XGBoost",
+  "model_version": "1.0",
+  "trained_utc": "2026-12-01T16:09:38.697020+00:00",
+  "target_column": "is_fake_posting",
+  "label_mapping": {
+    "0": "Legitimate",
+    "1": "Fraudulent"
+  },
+  "classification_threshold": 0.6993706822395325,
+  "threshold_strategy": "f1",
+  "threshold_selected_on": "validation data only",
+  "class_weighting_used": true,
+  "hyperparameter_tuning": {
+    "best_params": {
+      "subsample": 1.0,
+      "reg_lambda": 5,
+      "n_estimators": 500,
+      "min_child_weight": 5,
+      "max_depth": 6,
+      "learning_rate": 0.05,
+      "colsample_bytree": 0.8
+    },
+    "cv_pr_auc": 0.9024,
+    "val_pr_auc_default": 0.9079,
+    "val_pr_auc_tuned": 0.9085,
+    "tuned_model_kept": true,
+    "search_seconds": 221
+  },
+  "training_dataset": {
+    "file": "emscad.csv",
+    "total_rows": 1000000,
+    "train_rows": 300000,
+    "validation_rows": 100000,
+    "test_rows": 200000,
+    "fake_pct": 22.196,
+    "random_state": 42,
+    "smoke_test": false
+  },
+  "package_versions": {
+    "python": "3.14.4",
+    "numpy": "2.4.6",
+    "pandas": "3.0.5",
+    "scikit-learn": "1.9.0",
+    "joblib": "1.5.3",
+    "xgboost": "3.4.1",
+    "lightgbm": "4.7.0",
+    "shap": "0.54.1",
+    "scipy": "1.18.0"
+  },
+  "limitations": [
+    "Trained on a dataset with structured fields only (no posting text).",
+    "The dataset appears synthetic; real-world performance is unknown.",
+    "fraud_score was excluded as target leakage.",
+    "Not validated for production use; requires monitoring and real-world validation."
+  ]
+}
