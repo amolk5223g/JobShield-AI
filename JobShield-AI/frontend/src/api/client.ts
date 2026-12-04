@@ -37,12 +37,90 @@ export const apiClient = {
     title?: string;
     company_name?: string;
     save_baseline?: boolean;
+    deep_form_walk?: boolean;
   }): Promise<AnalysisResponse> {
     return request<AnalysisResponse>("/api/analyze", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
+  },
+
+  async analyzeTextOrUrlStream(
+    payload: {
+      mode?: "auto" | "url" | "text";
+      url?: string;
+      text?: string;
+      title?: string;
+      company_name?: string;
+      save_baseline?: boolean;
+      deep_form_walk?: boolean;
+    },
+    onProgress?: (event: { stage: string; step: number }) => void
+  ): Promise<AnalysisResponse> {
+    const res = await fetch(`${API_BASE}/api/analyze/stream`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      let detail = `Request failed (${res.status})`;
+      try {
+        const body = await res.json();
+        if (body?.detail) detail = String(body.detail);
+      } catch {
+        // ignore non-json error bodies
+      }
+      throw new Error(detail);
+    }
+    if (!res.body) {
+      return this.analyzeTextOrUrl(payload);
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let finalResult: AnalysisResponse | null = null;
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() ?? "";
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line) continue;
+        const msg = JSON.parse(line) as
+          | { type: "progress"; stage: string; step: number }
+          | { type: "result"; data: AnalysisResponse }
+          | { type: "error"; detail?: string };
+        if (msg.type === "progress") {
+          onProgress?.({ stage: msg.stage, step: msg.step });
+        } else if (msg.type === "error") {
+          throw new Error(msg.detail || "Analysis failed");
+        } else if (msg.type === "result") {
+          finalResult = msg.data;
+        }
+      }
+    }
+
+    if (buffer.trim()) {
+      const msg = JSON.parse(buffer.trim()) as
+        | { type: "result"; data: AnalysisResponse }
+        | { type: "error"; detail?: string };
+      if (msg.type === "error") {
+        throw new Error(msg.detail || "Analysis failed");
+      }
+      if (msg.type === "result") {
+        finalResult = msg.data;
+      }
+    }
+
+    if (!finalResult) {
+      throw new Error("Stream ended before analysis result was received.");
+    }
+    return finalResult;
   },
 
   analyzePdf(file: File, title?: string, companyName?: string): Promise<AnalysisResponse> {

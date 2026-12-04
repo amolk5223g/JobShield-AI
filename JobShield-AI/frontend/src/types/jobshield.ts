@@ -33,6 +33,78 @@ export interface AgentStepTrace {
   metadata?: Record<string, unknown>;
 }
 
+export interface FormFieldInfo {
+  label: string;
+  field_type: string;
+  required: boolean;
+  placeholder?: string | null;
+  options: string[];
+}
+
+export interface PaymentIndicatorFinding {
+  indicator_type: string;
+  label: string;
+  amount_text?: string | null;
+  amount_value?: number | null;
+  currency?: string | null;
+  evidence: string;
+  step_number: number;
+}
+
+export interface SensitiveDataFinding {
+  category: string;
+  label: string;
+  severity: "low" | "medium" | "high" | "critical";
+  reason: string;
+  evidence: string;
+  step_number: number;
+}
+
+export interface FormWalkStep {
+  step_number: number;
+  page_url?: string | null;
+  page_title?: string | null;
+  page_summary: string;
+  fields_detected: string[];
+  field_details: FormFieldInfo[];
+  payment_indicators: string[];
+  sensitive_requests: string[];
+  trap_detected: boolean;
+  status_state: "green" | "yellow" | "red" | "gray";
+  risk_severity: "none" | "low" | "medium" | "high" | "critical";
+  risk_type?: string | null;
+  risk_details?: string | null;
+  evidence_text?: string | null;
+  amount_text?: string | null;
+  action_taken?: string | null;
+  inspected: boolean;
+}
+
+export interface FormWalkResult {
+  enabled: boolean;
+  completed: boolean;
+  status: "completed" | "ats_read_only" | "blocked" | "unsupported" | "incomplete" | "disabled" | "error";
+  status_reason?: string | null;
+  ats_protected: boolean;
+  ats_domain?: string | null;
+  steps_visited: number;
+  hidden_fee_found: boolean;
+  payment_required: boolean;
+  registration_fee?: string | null;
+  registration_fee_amount?: number | null;
+  fake_certificate_offer: boolean;
+  sensitive_data_requested: boolean;
+  sensitive_data_findings: SensitiveDataFinding[];
+  payment_indicators: PaymentIndicatorFinding[];
+  screenshot_base64?: string | null;
+  screenshot_mime_type?: string | null;
+  screenshot_step?: number | null;
+  reached_final_submit: boolean;
+  external_redirects: string[];
+  warnings: string[];
+  form_walk_trace: FormWalkStep[];
+}
+
 export interface AnalysisResponse {
   listing_id: string | null;
   snapshot_id: string | null;
@@ -43,6 +115,7 @@ export interface AnalysisResponse {
   raw_text_preview: string;
   extracted_features: Record<string, unknown>;
   ml_result: MLPredictionResult;
+  form_walk?: FormWalkResult | null;
   agent_trace: AgentStepTrace[];
   extraction_provider: string;
   created_at?: string | null;

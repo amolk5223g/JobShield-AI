@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import re
 import time
 from typing import Any, Optional
+from urllib.parse import urlparse
 
 from agents.analyst_agent import AnalystAgent
 from agents.drift_agent import DriftAgent
 from agents.forensic_agent import ForensicAgent
+from agents.form_walker_agent import FormWalkerAgent
 from agents.link_reader_agent import LinkReaderAgent, _classify_emails, _root_domain
 from agents.pdf_reader_agent import PDFReaderAgent
 from agents.router_agent import RouterAgent
@@ -16,10 +19,14 @@ from agents.schemas import (
     AnalysisResponse,
     FollowUpResponse,
     ForensicAnalysisResponse,
+    FormWalkResult,
     LinkExtractionResult,
     MLPredictionResult,
 )
+from agents.url_security import is_ats_url
 from ml.predict import predict_job
+
+_EMAIL_RE = re.compile(r"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}")
 
 
 class JobShieldOrchestrator:
@@ -28,6 +35,7 @@ class JobShieldOrchestrator:
     def __init__(self):
         self.router = RouterAgent()
         self.link_reader = LinkReaderAgent()
+        self.form_walker = FormWalkerAgent()
         self.pdf_reader = PDFReaderAgent()
         self.analyst = AnalystAgent()
         self.drift = DriftAgent(analyst=self.analyst)
@@ -44,6 +52,8 @@ class JobShieldOrchestrator:
         title_hint: Optional[str] = None,
         company_hint: Optional[str] = None,
         overrides: Optional[dict[str, Any]] = None,
+        deep_form_walk: bool = True,
+        on_progress: Optional[Any] = None,
     ) -> tuple[AnalysisResponse, str]:
         """Runs the full ingestion -> feature extraction -> XGBoost prediction flow.
         Returns (AnalysisResponse, full_raw_text).
@@ -70,17 +80,32 @@ class JobShieldOrchestrator:
 
         raw_text = (text or "").strip()
         link_meta: Optional[LinkExtractionResult] = None
+        form_walk_res: Optional[FormWalkResult] = None
         source_url = decision.normalized_url
 
         # 2. Reader Agent (URL or PDF or DOM text with URL metadata)
         if decision.input_type == "url" and decision.normalized_url:
+            if on_progress is not None:
+                try:
+                    res_prog = on_progress("Connecting to application website", 0)
+                    import asyncio as _asyncio
+
+                    if _asyncio.iscoroutine(res_prog):
+                        await res_prog
+                except Exception:
+                    pass
             t1 = time.perf_counter()
             link_meta = await self.link_reader.read(decision.normalized_url)
             raw_text = link_meta.raw_text or raw_text or f"Job listing URL: {decision.normalized_url}"
+            lr_status = (
+                "error"
+                if link_meta.source_method == "blocked"
+                else ("fallback" if link_meta.source_method != "playwright" else "completed")
+            )
             traces.append(
                 AgentStepTrace(
                     agent="LinkReaderAgent",
-                    status="fallback" if link_meta.source_method != "playwright" else "completed",
+                    status=lr_status,
                     summary=f"Extracted via {link_meta.source_method} ({len(raw_text)} chars, domain={link_meta.domain})",
                     duration_ms=int((time.perf_counter() - t1) * 1000),
                     metadata={
@@ -90,12 +115,89 @@ class JobShieldOrchestrator:
                     },
                 )
             )
-        elif decision.input_type == "text" and decision.normalized_url:
-            from urllib.parse import urlparse
-            import re
 
+            # 2b. Domain verification (ATS vs non-ATS) & Form-Walker Investigation
+            t_fw = time.perf_counter()
+            is_ats, _ = is_ats_url(decision.normalized_url)
+            if is_ats or deep_form_walk or link_meta.source_method == "blocked":
+                form_walk_res, form_walk_text = await self.form_walker.investigate(
+                    decision.normalized_url,
+                    on_progress=on_progress,
+                )
+                if form_walk_text:
+                    # Aggregate extracted evidence across all inspected steps without duplicating identical landing text
+                    if link_meta.raw_text and len(link_meta.raw_text) >= 40:
+                        if form_walk_text not in link_meta.raw_text:
+                            raw_text = f"{link_meta.raw_text[:7000]}\n\n{form_walk_text}".strip()[:15000]
+                    else:
+                        raw_text = form_walk_text[:15000]
+
+                    new_emails = sorted(set(link_meta.emails + _EMAIL_RE.findall(form_walk_text)))
+                    if new_emails != link_meta.emails:
+                        link_meta.emails = new_emails[:10]
+                        rec_type, susp = _classify_emails(link_meta.emails, link_meta.domain or "")
+                        link_meta.recruiter_email_type = rec_type
+                        link_meta.suspicious_email_domain = susp
+                    if form_walk_res.steps_visited > 0 and form_walk_res.status != "blocked":
+                        link_meta.website_available = 1
+                        if not link_meta.title and form_walk_res.form_walk_trace:
+                            link_meta.title = form_walk_res.form_walk_trace[0].page_title
+
+                if form_walk_res.ats_protected:
+                    fw_status = "skipped"
+                    fw_summary = f"ATS read-only protection active ({form_walk_res.ats_domain}); form automation disabled."
+                elif form_walk_res.status == "blocked":
+                    fw_status = "error"
+                    fw_summary = f"Blocked: {form_walk_res.status_reason}"
+                elif form_walk_res.status in ("unsupported", "incomplete"):
+                    fw_status = "fallback"
+                    fw_summary = f"Status={form_walk_res.status} after {form_walk_res.steps_visited} step(s): {form_walk_res.status_reason or ''}".strip()
+                elif form_walk_res.status == "error":
+                    fw_status = "error"
+                    fw_summary = form_walk_res.status_reason or "Form-Walker error"
+                else:
+                    fw_status = "completed"
+                    fw_summary = (
+                        f"Inspected {form_walk_res.steps_visited} step(s); "
+                        f"hidden_fee={form_walk_res.hidden_fee_found}, "
+                        f"sensitive_data={form_walk_res.sensitive_data_requested}"
+                    )
+                traces.append(
+                    AgentStepTrace(
+                        agent="FormWalkerAgent",
+                        status=fw_status,  # type: ignore[arg-type]
+                        summary=fw_summary[:240],
+                        duration_ms=int((time.perf_counter() - t_fw) * 1000),
+                        metadata={
+                            "status": form_walk_res.status,
+                            "steps_visited": form_walk_res.steps_visited,
+                            "ats_protected": form_walk_res.ats_protected,
+                            "hidden_fee_found": form_walk_res.hidden_fee_found,
+                            "sensitive_data_requested": form_walk_res.sensitive_data_requested,
+                            "form_walk_snapshot": form_walk_res.model_dump(
+                                exclude={"screenshot_base64", "screenshot_mime_type"}
+                            ),
+                        },
+                    )
+                )
+            else:
+                form_walk_res = FormWalkResult(
+                    enabled=False,
+                    completed=True,
+                    status="disabled",
+                    status_reason="Deep Form-Walk Check disabled; standard URL inspection applied.",
+                )
+                traces.append(
+                    AgentStepTrace(
+                        agent="FormWalkerAgent",
+                        status="skipped",
+                        summary="Deep Form-Walk Check disabled by user.",
+                        duration_ms=0,
+                    )
+                )
+        elif decision.input_type == "text" and decision.normalized_url:
             dom = _root_domain(urlparse(decision.normalized_url).netloc)
-            dom_emails = sorted(set(re.findall(r"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}", raw_text)))
+            dom_emails = sorted(set(_EMAIL_RE.findall(raw_text)))
             rec_type, susp = _classify_emails(dom_emails, dom)
             tl = raw_text.lower()
             link_meta = LinkExtractionResult(
@@ -126,10 +228,23 @@ class JobShieldOrchestrator:
             )
 
         # 3. Analyst Agent -> 28 raw fields
+        if on_progress is not None:
+            try:
+                res_prog = on_progress(
+                    "Generating final risk assessment",
+                    form_walk_res.steps_visited if form_walk_res else 0,
+                )
+                import asyncio as _asyncio
+
+                if _asyncio.iscoroutine(res_prog):
+                    await res_prog
+            except Exception:
+                pass
         t2 = time.perf_counter()
         features_model, extracted_title, extracted_company, provider = await self.analyst.analyze(
             raw_text,
             link_meta=link_meta,
+            form_walk_result=form_walk_res,
             title_hint=title_hint,
             company_hint=company_hint,
             overrides=overrides,
@@ -149,6 +264,12 @@ class JobShieldOrchestrator:
         t3 = time.perf_counter()
         raw_ml = predict_job(ml_payload)
         ml_result = MLPredictionResult(**raw_ml)
+        if form_walk_res and form_walk_res.status in ("blocked", "unsupported", "incomplete", "error"):
+            ml_result.warnings.append(
+                f"Form investigation status is '{form_walk_res.status}': "
+                f"{form_walk_res.status_reason or 'Application steps could not be fully verified.'} "
+                "Do not assume this website is safe."
+            )
         traces.append(
             AgentStepTrace(
                 agent="JobShieldMLEngine",
@@ -167,6 +288,7 @@ class JobShieldOrchestrator:
             raw_text_preview=raw_text[:600],
             extracted_features=ml_payload,
             ml_result=ml_result,
+            form_walk=form_walk_res,
             agent_trace=traces,
             extraction_provider=provider,
         )

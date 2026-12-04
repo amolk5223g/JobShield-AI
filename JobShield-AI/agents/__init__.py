@@ -2,6 +2,7 @@
 
 from agents.batch_scanner import SAMPLE_BATCH_CSV, run_batch_scan
 from agents.forensic_agent import ForensicAgent
+from agents.form_walker_agent import FormWalkerAgent
 from agents.orchestrator import JobShieldOrchestrator
 from agents.schemas import (
     AgentStepTrace,
@@ -16,12 +17,17 @@ from agents.schemas import (
     FollowUpResponse,
     ForensicAnalysisResponse,
     ForensicReport,
+    FormFieldInfo,
+    FormWalkResult,
+    FormWalkStep,
     LinkExtractionResult,
     ListingRecord,
     MLPredictionResult,
+    PaymentIndicatorFinding,
     PDFExtractionResult,
     ReportRequest,
     RouterDecision,
+    SensitiveDataFinding,
 )
 
 __all__ = [
@@ -38,13 +44,19 @@ __all__ = [
     "ForensicAgent",
     "ForensicAnalysisResponse",
     "ForensicReport",
+    "FormFieldInfo",
+    "FormWalkResult",
+    "FormWalkStep",
+    "FormWalkerAgent",
     "JobShieldOrchestrator",
     "LinkExtractionResult",
     "ListingRecord",
     "MLPredictionResult",
     "PDFExtractionResult",
+    "PaymentIndicatorFinding",
     "ReportRequest",
     "RouterDecision",
     "SAMPLE_BATCH_CSV",
+    "SensitiveDataFinding",
     "run_batch_scan",
 ]

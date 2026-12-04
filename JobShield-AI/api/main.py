@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -10,7 +12,7 @@ from typing import Any, Optional
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import Response
+from fastapi.responses import Response, StreamingResponse
 
 # Load .env before importing agents/database so env vars are populated
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
@@ -90,6 +92,21 @@ def health():
     }
 
 
+def _persist_baseline(resp: AnalysisResponse, raw_text: str) -> None:
+    listing_id, snapshot_id = db.save_listing(
+        title=resp.title,
+        company_name=resp.company_name,
+        source_type=resp.source_type,
+        source_url=resp.source_url,
+        raw_text=raw_text,
+        extracted_features=resp.extracted_features,
+        ml_result=resp.ml_result.model_dump(),
+        agent_trace=[t.model_dump() for t in resp.agent_trace],
+    )
+    resp.listing_id = listing_id
+    resp.snapshot_id = snapshot_id
+
+
 @app.post("/api/analyze", response_model=AnalysisResponse)
 async def analyze_posting(req: AnalyzeRequest):
     effective_mode = req.input_type if (req.input_type and req.mode == "auto") else req.mode
@@ -101,6 +118,7 @@ async def analyze_posting(req: AnalyzeRequest):
             title_hint=req.title,
             company_hint=req.company_name,
             overrides=req.overrides,
+            deep_form_walk=req.deep_form_walk,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -108,20 +126,57 @@ async def analyze_posting(req: AnalyzeRequest):
         raise HTTPException(status_code=500, detail=f"Analysis failed: {exc}") from exc
 
     if req.save_baseline:
-        listing_id, snapshot_id = db.save_listing(
-            title=resp.title,
-            company_name=resp.company_name,
-            source_type=resp.source_type,
-            source_url=resp.source_url,
-            raw_text=raw_text,
-            extracted_features=resp.extracted_features,
-            ml_result=resp.ml_result.model_dump(),
-            agent_trace=[t.model_dump() for t in resp.agent_trace],
-        )
-        resp.listing_id = listing_id
-        resp.snapshot_id = snapshot_id
+        _persist_baseline(resp, raw_text)
 
     return resp
+
+
+@app.post("/api/analyze/stream")
+async def analyze_posting_stream(req: AnalyzeRequest):
+    """Stream real Form-Walker progress events followed by the final AnalysisResponse as NDJSON."""
+    effective_mode = req.input_type if (req.input_type and req.mode == "auto") else req.mode
+    queue: asyncio.Queue[Optional[str]] = asyncio.Queue()
+
+    async def _on_progress(stage: str, step: int) -> None:
+        await queue.put(json.dumps({"type": "progress", "stage": stage, "step": step}) + "\n")
+
+    async def _worker() -> None:
+        try:
+            resp, raw_text = await orchestrator.analyze_submission(
+                url=req.url,
+                text=req.text,
+                mode=effective_mode,
+                title_hint=req.title,
+                company_hint=req.company_name,
+                overrides=req.overrides,
+                deep_form_walk=req.deep_form_walk,
+                on_progress=_on_progress,
+            )
+            if req.save_baseline:
+                _persist_baseline(resp, raw_text)
+            await queue.put(
+                json.dumps({"type": "result", "data": resp.model_dump(mode="json")}) + "\n"
+            )
+        except ValueError as exc:
+            await queue.put(json.dumps({"type": "error", "detail": str(exc)}) + "\n")
+        except Exception as exc:
+            await queue.put(json.dumps({"type": "error", "detail": f"Analysis failed: {exc}"}) + "\n")
+        finally:
+            await queue.put(None)
+
+    async def _gen():
+        task = asyncio.create_task(_worker())
+        try:
+            while True:
+                item = await queue.get()
+                if item is None:
+                    break
+                yield item
+        finally:
+            if not task.done():
+                task.cancel()
+
+    return StreamingResponse(_gen(), media_type="application/x-ndjson")
 
 
 @app.post("/api/analyze/pdf", response_model=AnalysisResponse)

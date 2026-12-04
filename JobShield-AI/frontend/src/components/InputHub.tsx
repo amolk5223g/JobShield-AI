@@ -1,14 +1,48 @@
-import React, { useRef, useState } from "react";
-import { FileText, Globe, ShieldCheck, Upload, Zap } from "lucide-react";
+import React, { useMemo, useRef, useState } from "react";
+import { CheckCircle2, FileText, Globe, Loader2, Lock, ShieldCheck, Upload, Zap } from "lucide-react";
+
+const ATS_DOMAINS = [
+  "greenhouse.io",
+  "lever.co",
+  "myworkdayjobs.com",
+  "workday.com",
+  "ashbyhq.com",
+  "smartrecruiters.com",
+];
+
+function detectAtsDomain(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  try {
+    const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    const host = new URL(withScheme).hostname.toLowerCase();
+    for (const ats of ATS_DOMAINS) {
+      if (host === ats || host.endsWith(`.${ats}`)) {
+        return ats;
+      }
+    }
+  } catch {
+    // ignore incomplete URL while user is typing
+  }
+  return null;
+}
+
+export interface WalkProgressState {
+  stage: string;
+  step: number;
+  reachedStages: string[];
+}
 
 interface InputHubProps {
   loading: boolean;
+  walkProgress?: WalkProgressState | null;
   onAnalyzeTextOrUrl: (payload: {
     mode: "url" | "text";
     url?: string;
     text?: string;
     title?: string;
     company_name?: string;
+    deep_form_walk?: boolean;
   }) => Promise<void>;
   onAnalyzePdf: (file: File, title?: string, companyName?: string) => Promise<void>;
 }
@@ -51,17 +85,22 @@ Send Aadhaar, PAN card, and bank account details on WhatsApp or email hr.globalt
 
 export const InputHub: React.FC<InputHubProps> = ({
   loading,
+  walkProgress,
   onAnalyzeTextOrUrl,
   onAnalyzePdf,
 }) => {
   const [tab, setTab] = useState<"text" | "url" | "pdf">("text");
   const [text, setText] = useState("");
   const [url, setUrl] = useState("");
+  const [deepFormWalk, setDeepFormWalk] = useState(true);
   const [title, setTitle] = useState("");
   const [company, setCompany] = useState("");
   const [pdfFile, setPdfFile] = useState<File | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const detectedAts = useMemo(() => detectAtsDomain(url), [url]);
+  const effectiveDeepWalk = detectedAts ? false : deepFormWalk;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -77,6 +116,7 @@ export const InputHub: React.FC<InputHubProps> = ({
         url: url.trim(),
         title: title.trim() || undefined,
         company_name: company.trim() || undefined,
+        deep_form_walk: effectiveDeepWalk,
       });
       return;
     }
@@ -179,7 +219,7 @@ export const InputHub: React.FC<InputHubProps> = ({
 
         {tab === "url" && (
           <div style={{ marginBottom: 14 }}>
-            <label className="label">Job Listing URL</label>
+            <label className="label">Job Listing / Application URL</label>
             <input
               className="input"
               type="url"
@@ -187,8 +227,66 @@ export const InputHub: React.FC<InputHubProps> = ({
               value={url}
               onChange={(e) => setUrl(e.target.value)}
             />
+
+            <div className="fw-toggle-box">
+              <label className="fw-toggle-row">
+                <input
+                  type="checkbox"
+                  checked={effectiveDeepWalk}
+                  disabled={Boolean(detectedAts) || loading}
+                  onChange={(e) => setDeepFormWalk(e.target.checked)}
+                />
+                <div>
+                  <div className="fw-toggle-title">Deep Form-Walk Check</div>
+                  <div className="fw-toggle-desc">
+                    Automatically inspect multi-step application forms to uncover hidden fees, payment requests, and suspicious information collection.
+                  </div>
+                </div>
+              </label>
+
+              {detectedAts && (
+                <div className="fw-ats-inline">
+                  <Lock size={14} style={{ flexShrink: 0, marginTop: 1 }} />
+                  <span>
+                    ATS-protected domain (<strong>{detectedAts}</strong>) detected. Read-only mode is active; interactive form-walking is automatically disabled.
+                  </span>
+                </div>
+              )}
+            </div>
+
+            {loading && walkProgress && (
+              <div className="fw-progress-box" aria-live="polite">
+                <div className="fw-progress-head">
+                  <span className="display" style={{ fontWeight: 800, textTransform: "uppercase", fontSize: 13 }}>
+                    Live Form Investigation
+                  </span>
+                  <span className="badge badge-med">
+                    {walkProgress.step > 0 ? `Step ${walkProgress.step} / 4` : "Connecting"}
+                  </span>
+                </div>
+                <ul className="fw-progress-list">
+                  {walkProgress.reachedStages.map((stageName, idx) => {
+                    const isCurrent = idx === walkProgress.reachedStages.length - 1;
+                    return (
+                      <li
+                        key={`${stageName}-${idx}`}
+                        className={`fw-progress-item ${isCurrent ? "active" : "done"}`}
+                      >
+                        {isCurrent ? (
+                          <Loader2 size={14} className="fw-spin" />
+                        ) : (
+                          <CheckCircle2 size={14} color="#10b981" />
+                        )}
+                        <span>{stageName}</span>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            )}
+
             <p className="card-subtitle" style={{ marginTop: 8 }}>
-              LinkReaderAgent uses HTTPX / Playwright + Tavily fallback + WHOIS domain age lookup.
+              LinkReaderAgent + FormWalkerAgent use isolated Playwright sessions with strict SSRF &amp; ATS read-only safeguards.
             </p>
           </div>
         )}

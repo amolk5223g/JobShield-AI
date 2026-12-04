@@ -7,7 +7,7 @@ import os
 import re
 from typing import Any, Optional
 
-from agents.schemas import ExtractedPostingFeatures, LinkExtractionResult
+from agents.schemas import ExtractedPostingFeatures, FormWalkResult, LinkExtractionResult
 
 _EMAIL_RE = re.compile(r"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}")
 _FREE_DOMAINS = {
@@ -61,10 +61,27 @@ _STIPEND_RE = re.compile(
 )
 
 
+_DET_NEGATION_PREFIX = re.compile(
+    r"(?:\bno\b|\bzero\b|\bwithout\b|\bnever\b|\bfree\s+of\b|\bnot\s+(?:require|charge)\b|₹\s*0\b|\$\s*0\b|rs\.?\s*0\b)\s*[:\-]?\s*$",
+    re.IGNORECASE,
+)
+
+
 def _count_hits(text_lower: str, patterns: list[str], is_regex: bool = False) -> int:
     if is_regex:
         return sum(1 for p in patterns if re.search(p, text_lower))
     return sum(1 for w in patterns if w in text_lower)
+
+
+def _count_payment_hits(text: str) -> int:
+    hits = 0
+    for pat in _PAYMENT_PATTERNS:
+        for m in re.finditer(pat, text, re.IGNORECASE):
+            prefix = text[max(0, m.start() - 35) : m.start()]
+            if not _DET_NEGATION_PREFIX.search(prefix):
+                hits += 1
+                break
+    return hits
 
 
 def _deterministic_extract(
@@ -76,11 +93,14 @@ def _deterministic_extract(
     text = (raw_text or "").strip()
     tl = text.lower()
 
-    payment_hits = _count_hits(tl, _PAYMENT_PATTERNS, is_regex=True)
+    payment_hits = _count_payment_hits(text)
     fee_val = 0.0
     for rx in (_FEE_AMOUNT_RE, _CURRENCY_FEE_RE):
         m = rx.search(text)
         if m:
+            prefix = text[max(0, m.start() - 35) : m.start()]
+            if _DET_NEGATION_PREFIX.search(prefix):
+                continue
             try:
                 fee_val = max(fee_val, float(m.group(1).replace(",", "")))
             except ValueError:
@@ -152,7 +172,7 @@ def _deterministic_extract(
         else (1 if re.search(r"https?://[^\s]+", text) else 0)
     )
 
-    fake_certificate_offer = 1 if re.search(r"(?:free|paid|guaranteed|instant|internship)\s+certificate|certificate\s+(?:of\s+completion|will\s+be\s+provided|guaranteed)", tl) else 0
+    fake_certificate_offer = 1 if re.search(r"(?:free|paid|guaranteed|instant|internship)\s+certificate|certificate\s+(?:of\s+completion|will\s+be\s+provided|guaranteed|fee|charge|charges|payment)", tl) else 0
 
     work_mode = "Remote" if any(k in tl for k in ("remote", "work from home", "wfh", "virtual")) else (
         "Hybrid" if "hybrid" in tl else ("Onsite" if any(k in tl for k in ("onsite", "on-site", "in-office", "in office")) else None)
@@ -431,6 +451,7 @@ class AnalystAgent:
         raw_text: str,
         *,
         link_meta: Optional[LinkExtractionResult] = None,
+        form_walk_result: Optional[FormWalkResult] = None,
         title_hint: Optional[str] = None,
         company_hint: Optional[str] = None,
         overrides: Optional[dict[str, Any]] = None,
@@ -446,6 +467,30 @@ class AnalystAgent:
                 f"URL: {link_meta.url} | Domain: {link_meta.domain} | "
                 f"Domain age (months): {link_meta.domain_age_months} | "
                 f"Emails found: {link_meta.emails}"
+            )
+        if form_walk_result is not None:
+            fw_summary = {
+                "enabled": form_walk_result.enabled,
+                "status": form_walk_result.status,
+                "ats_protected": form_walk_result.ats_protected,
+                "steps_visited": form_walk_result.steps_visited,
+                "hidden_fee_found": form_walk_result.hidden_fee_found,
+                "payment_required": form_walk_result.payment_required,
+                "registration_fee": form_walk_result.registration_fee,
+                "fake_certificate_offer": form_walk_result.fake_certificate_offer,
+                "sensitive_data_requested": form_walk_result.sensitive_data_requested,
+                "payment_indicators": [
+                    f"Step {p.step_number}: {p.label} ({p.amount_text or 'no amount'}) — {p.evidence}"
+                    for p in form_walk_result.payment_indicators
+                ],
+                "sensitive_data_findings": [
+                    f"Step {s.step_number}: {s.label} [{s.severity}] — {s.evidence}"
+                    for s in form_walk_result.sensitive_data_findings
+                ],
+            }
+            context_lines.append(
+                "VERIFIED FORM-WALKER EVIDENCE (report strictly from actual extracted evidence; do not invent findings):\n"
+                + json.dumps(fw_summary, ensure_ascii=False)
             )
         context_lines.append("Text:\n" + raw_text[:8000])
         prompt = "\n".join(context_lines)
@@ -473,9 +518,22 @@ class AnalystAgent:
             if llm_data.get("company_name") and not company_hint:
                 extracted_company = str(llm_data["company_name"])[:120]
 
+            # When FormWalker inspected the form completely and verified zero payment indicators,
+            # do not let the LLM invent payment flags unsupported by deterministic/FormWalker evidence.
+            fw_verified_clean_payment = bool(
+                form_walk_result is not None
+                and form_walk_result.enabled
+                and form_walk_result.completed
+                and not form_walk_result.hidden_fee_found
+                and not form_walk_result.payment_required
+                and det_features.get("payment_required") == 0
+            )
+
             for field in ExtractedPostingFeatures.model_fields:
                 val = llm_data.get(field)
                 if val is None or val == "":
+                    continue
+                if fw_verified_clean_payment and field in ("payment_required", "registration_fee"):
                     continue
                 # Preserve hard-verified link/deterministic flags over optimistic LLM nulls/0s
                 if field == "payment_required" and det_features.get("payment_required") == 1:
@@ -509,6 +567,49 @@ class AnalystAgent:
                         pass
                 else:
                     merged[field] = val
+
+        # Deterministic integration of verified multi-step Form-Walker findings (no double counting)
+        if form_walk_result is not None:
+            if form_walk_result.steps_visited > 0 and form_walk_result.status != "blocked":
+                merged["website_available"] = 1
+
+            if form_walk_result.status == "blocked" and len((raw_text or "").strip()) < 80:
+                merged["website_available"] = 0
+                merged["verification_status"] = 0
+                merged["trust_signal_score"] = min(float(merged.get("trust_signal_score") or 30.0), 25.0)
+
+            if form_walk_result.payment_required or form_walk_result.hidden_fee_found:
+                merged["payment_required"] = 1
+                if form_walk_result.registration_fee_amount and form_walk_result.registration_fee_amount > 0:
+                    merged["registration_fee"] = max(
+                        float(merged.get("registration_fee") or 0.0),
+                        float(form_walk_result.registration_fee_amount),
+                    )
+                merged["phishing_language_score"] = max(float(merged.get("phishing_language_score") or 0.0), 75.0)
+                merged["trust_signal_score"] = min(float(merged.get("trust_signal_score") or 30.0), 15.0)
+                merged["verification_status"] = 0
+
+            if form_walk_result.fake_certificate_offer:
+                merged["fake_certificate_offer"] = 1
+
+            if form_walk_result.sensitive_data_requested or form_walk_result.sensitive_data_findings:
+                unique_critical = {
+                    f.category for f in form_walk_result.sensitive_data_findings if f.severity == "critical"
+                }
+                unique_high = {
+                    f.category for f in form_walk_result.sensitive_data_findings if f.severity == "high"
+                }
+                if unique_critical:
+                    merged["phishing_language_score"] = max(float(merged.get("phishing_language_score") or 0.0), 85.0)
+                    merged["trust_signal_score"] = min(float(merged.get("trust_signal_score") or 25.0), 15.0)
+                    merged["verification_status"] = 0
+                elif len(unique_high) >= 2:
+                    merged["phishing_language_score"] = max(float(merged.get("phishing_language_score") or 0.0), 58.0)
+                    merged["trust_signal_score"] = min(float(merged.get("trust_signal_score") or 40.0), 34.0)
+                    merged["verification_status"] = 0
+                elif len(unique_high) == 1:
+                    merged["phishing_language_score"] = max(float(merged.get("phishing_language_score") or 0.0), 40.0)
+                    merged["trust_signal_score"] = min(float(merged.get("trust_signal_score") or 55.0), 48.0)
 
         if overrides:
             for k, v in overrides.items():

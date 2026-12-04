@@ -170,6 +170,95 @@ class AnalyzeRequest(BaseModel):
     company_name: Optional[str] = None
     overrides: Optional[dict[str, Any]] = None
     save_baseline: bool = True
+    deep_form_walk: bool = True
+
+
+class FormFieldInfo(BaseModel):
+    label: str
+    field_type: str = "text"
+    required: bool = False
+    placeholder: Optional[str] = None
+    options: list[str] = Field(default_factory=list)
+
+
+class PaymentIndicatorFinding(BaseModel):
+    indicator_type: str
+    label: str
+    amount_text: Optional[str] = None
+    amount_value: Optional[float] = None
+    currency: Optional[str] = None
+    evidence: str
+    step_number: int
+
+
+class SensitiveDataFinding(BaseModel):
+    category: str
+    label: str
+    severity: Literal["low", "medium", "high", "critical"] = "medium"
+    reason: str
+    evidence: str
+    step_number: int
+
+
+class FormWalkStep(BaseModel):
+    step_number: int
+    page_url: Optional[str] = None
+    page_title: Optional[str] = None
+    page_summary: str
+    fields_detected: list[str] = Field(default_factory=list)
+    field_details: list[FormFieldInfo] = Field(default_factory=list)
+    payment_indicators: list[str] = Field(default_factory=list)
+    sensitive_requests: list[str] = Field(default_factory=list)
+    trap_detected: bool = False
+    status_state: Literal["green", "yellow", "red", "gray"] = "green"
+    risk_severity: Literal["none", "low", "medium", "high", "critical"] = "none"
+    risk_type: Optional[str] = None
+    risk_details: Optional[str] = None
+    evidence_text: Optional[str] = None
+    amount_text: Optional[str] = None
+    action_taken: Optional[str] = None
+    inspected: bool = True
+
+
+class FormWalkResult(BaseModel):
+    enabled: bool = True
+    completed: bool = False
+    status: Literal[
+        "completed",
+        "ats_read_only",
+        "blocked",
+        "unsupported",
+        "incomplete",
+        "disabled",
+        "error",
+    ] = "completed"
+    status_reason: Optional[str] = None
+    ats_protected: bool = False
+    ats_domain: Optional[str] = None
+    steps_visited: int = 0
+    hidden_fee_found: bool = False
+    payment_required: bool = False
+    registration_fee: Optional[str] = None
+    registration_fee_amount: Optional[float] = None
+    fake_certificate_offer: bool = False
+    sensitive_data_requested: bool = False
+    sensitive_data_findings: list[SensitiveDataFinding] = Field(default_factory=list)
+    payment_indicators: list[PaymentIndicatorFinding] = Field(default_factory=list)
+    screenshot_base64: Optional[str] = None
+    screenshot_mime_type: Optional[str] = None
+    screenshot_step: Optional[int] = None
+    reached_final_submit: bool = False
+    external_redirects: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    form_walk_trace: list[FormWalkStep] = Field(default_factory=list)
+
+    @property
+    def form_walk_enabled(self) -> bool:
+        return self.enabled
+
+    @property
+    def form_walk_completed(self) -> bool:
+        return self.completed
 
 
 class FollowUpRequest(BaseModel):
@@ -195,6 +284,7 @@ class AnalysisResponse(BaseModel):
     raw_text_preview: str = ""
     extracted_features: dict[str, Any]
     ml_result: MLPredictionResult
+    form_walk: Optional[FormWalkResult] = None
     agent_trace: list[AgentStepTrace] = Field(default_factory=list)
     extraction_provider: str = "deterministic"
     created_at: Optional[datetime] = None

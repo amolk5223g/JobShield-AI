@@ -7,12 +7,13 @@ import os
 import re
 from datetime import datetime, timezone
 from typing import Optional
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import httpx
 from bs4 import BeautifulSoup
 
 from agents.schemas import LinkExtractionResult
+from agents.url_security import validate_url_ssrf_async
 
 _EMAIL_RE = re.compile(r"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}")
 _FREE_EMAIL_DOMAINS = {
@@ -80,8 +81,13 @@ def _lookup_domain_age_months(domain: str) -> Optional[float]:
 class LinkReaderAgent:
     """Fetches job posting URLs and extracts text, emails, social presence, and domain age."""
 
-    def __init__(self, tavily_api_key: Optional[str] = None):
+    def __init__(
+        self,
+        tavily_api_key: Optional[str] = None,
+        allowed_test_origins: Optional[set[str]] = None,
+    ):
         self.tavily_api_key = tavily_api_key or os.getenv("TAVILY_API_KEY")
+        self.allowed_test_origins = allowed_test_origins
 
     def _parse_html(self, html: str, url: str) -> tuple[str, Optional[str], list[str], int, int]:
         soup = BeautifulSoup(html, "html.parser")
@@ -104,27 +110,83 @@ class LinkReaderAgent:
 
             async with async_playwright() as p:
                 browser = await p.chromium.launch(headless=True)
+                context = await browser.new_context(accept_downloads=False)
                 try:
-                    page = await browser.new_page(
+                    page = await context.new_page(
                         user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36"
                     )
+
+                    async def _guard_route(route):
+                        req = route.request
+                        if req.url == "about:blank":
+                            await route.continue_()
+                            return
+                        if req.resource_type in ("image", "media", "font"):
+                            await route.abort("blockedbyclient")
+                            return
+                        chk = await validate_url_ssrf_async(
+                            req.url, allowed_test_origins=self.allowed_test_origins
+                        )
+                        if not chk.allowed:
+                            await route.abort("blockedbyclient")
+                            return
+                        if req.is_navigation_request():
+                            try:
+                                cur = req.url
+                                resp = await route.fetch(max_redirects=0)
+                                for _ in range(5):
+                                    if 300 <= resp.status < 400 and resp.headers.get("location"):
+                                        nxt = urljoin(cur, resp.headers["location"])
+                                        nxt_chk = await validate_url_ssrf_async(
+                                            nxt, allowed_test_origins=self.allowed_test_origins
+                                        )
+                                        if not nxt_chk.allowed:
+                                            await route.abort("blockedbyclient")
+                                            return
+                                        cur = nxt
+                                        resp = await page.request.fetch(cur, max_redirects=0)
+                                    else:
+                                        break
+                                if cur != req.url:
+                                    await route.fulfill(status=302, headers={"Location": cur})
+                                else:
+                                    await route.fulfill(response=resp)
+                                return
+                            except Exception:
+                                await route.abort("failed")
+                                return
+                        await route.continue_()
+
+                    await page.route("**/*", _guard_route)
                     await page.goto(url, wait_until="domcontentloaded", timeout=15000)
-                    await page.wait_for_timeout(1200)
+                    await page.wait_for_timeout(800)
                     return await page.content()
                 finally:
+                    await context.close()
                     await browser.close()
         except Exception:
             return None
 
     async def _fetch_httpx(self, url: str) -> Optional[str]:
         try:
-            async with httpx.AsyncClient(follow_redirects=True, timeout=12.0) as client:
-                resp = await client.get(
-                    url,
-                    headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
-                )
-                if resp.status_code < 400 and resp.text:
-                    return resp.text
+            cur_url = url
+            async with httpx.AsyncClient(follow_redirects=False, timeout=12.0) as client:
+                for _ in range(6):
+                    chk = await validate_url_ssrf_async(
+                        cur_url, allowed_test_origins=self.allowed_test_origins
+                    )
+                    if not chk.allowed:
+                        return None
+                    resp = await client.get(
+                        cur_url,
+                        headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
+                    )
+                    if 300 <= resp.status_code < 400 and resp.headers.get("location"):
+                        cur_url = urljoin(cur_url, resp.headers["location"])
+                        continue
+                    if resp.status_code < 400 and resp.text:
+                        return resp.text
+                    return None
         except Exception:
             return None
         return None
@@ -157,6 +219,24 @@ class LinkReaderAgent:
         domain = _root_domain(parsed.netloc)
         warnings: list[str] = []
 
+        ssrf = await validate_url_ssrf_async(
+            url, allowed_test_origins=self.allowed_test_origins
+        )
+        if not ssrf.allowed:
+            return LinkExtractionResult(
+                url=url,
+                domain=domain or None,
+                website_available=0,
+                source_method="blocked",
+                warnings=[ssrf.reason],
+            )
+
+        is_local_test = bool(
+            self.allowed_test_origins
+            and f"{(parsed.hostname or '').lower()}:{parsed.port or (443 if parsed.scheme == 'https' else 80)}"
+            in self.allowed_test_origins
+        )
+
         raw_text = ""
         title: Optional[str] = None
         emails: list[str] = []
@@ -172,7 +252,7 @@ class LinkReaderAgent:
         if html:
             raw_text, title, emails, linkedin_presence, social_presence = self._parse_html(html, url)
 
-        if len(raw_text) < 120:
+        if len(raw_text) < 120 and not is_local_test:
             tavily_text, tavily_title = await asyncio.to_thread(self._fetch_tavily, url)
             if len(tavily_text) > len(raw_text):
                 raw_text = tavily_text
@@ -190,7 +270,7 @@ class LinkReaderAgent:
             warnings.append("Could not retrieve full page content from URL; relying on domain & URL metadata.")
 
         domain_age_months: Optional[float] = None
-        if domain and domain not in _JOB_BOARD_DOMAINS:
+        if domain and domain not in _JOB_BOARD_DOMAINS and not is_local_test:
             try:
                 domain_age_months = await asyncio.wait_for(
                     asyncio.to_thread(_lookup_domain_age_months, domain),

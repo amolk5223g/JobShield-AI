@@ -11,15 +11,17 @@ import { apiClient } from "./api/client";
 import { BaitAndSwitchTracker } from "./components/BaitAndSwitchTracker";
 import { BatchScanner } from "./components/BatchScanner";
 import { ForensicScanner } from "./components/ForensicScanner";
+import { FormWalkTimeline } from "./components/FormWalkTimeline";
 import { HistoryDrawer } from "./components/HistoryDrawer";
 import { IndicatorsPanel } from "./components/IndicatorsPanel";
-import { InputHub } from "./components/InputHub";
+import { InputHub, type WalkProgressState } from "./components/InputHub";
 import { RiskGauge } from "./components/RiskGauge";
 import type {
   AnalysisResponse,
   BatchAnalysisResponse,
   FollowUpResponse,
   ForensicAnalysisResponse,
+  FormWalkResult,
   HealthResponse,
   ListingSummary,
 } from "./types/jobshield";
@@ -36,6 +38,7 @@ export const App: React.FC = () => {
   const [listings, setListings] = useState<ListingSummary[]>([]);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
+  const [walkProgress, setWalkProgress] = useState<WalkProgressState | null>(null);
   const [forensicLoading, setForensicLoading] = useState(false);
   const [batchLoading, setBatchLoading] = useState(false);
   const [trackingDrift, setTrackingDrift] = useState(false);
@@ -64,18 +67,48 @@ export const App: React.FC = () => {
     text?: string;
     title?: string;
     company_name?: string;
+    deep_form_walk?: boolean;
   }) => {
     setError(null);
     setAnalyzing(true);
     setFollowUpResult(null);
+    if (payload.mode === "url" && payload.deep_form_walk !== false) {
+      setWalkProgress({
+        stage: "Connecting to application website",
+        step: 0,
+        reachedStages: ["Connecting to application website"],
+      });
+    } else {
+      setWalkProgress(null);
+    }
+
     try {
-      const res = await apiClient.analyzeTextOrUrl({ ...payload, save_baseline: true });
+      const res =
+        payload.mode === "url"
+          ? await apiClient.analyzeTextOrUrlStream(
+              { ...payload, save_baseline: true },
+              (ev) => {
+                setWalkProgress((prev) => {
+                  const prevStages = prev?.reachedStages ?? [];
+                  const last = prevStages[prevStages.length - 1];
+                  const nextStages =
+                    last === ev.stage ? prevStages : [...prevStages, ev.stage];
+                  return {
+                    stage: ev.stage,
+                    step: ev.step,
+                    reachedStages: nextStages,
+                  };
+                });
+              }
+            )
+          : await apiClient.analyzeTextOrUrl({ ...payload, save_baseline: true });
       setAnalysis(res);
       await refreshListings();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Analysis failed");
     } finally {
       setAnalyzing(false);
+      setWalkProgress(null);
     }
   };
 
@@ -144,6 +177,9 @@ export const App: React.FC = () => {
     setActiveTab("single");
     try {
       const detail = await apiClient.getListing(listingId);
+      const fwStep = detail.agent_trace?.find((s) => s.agent === "FormWalkerAgent");
+      const restoredFormWalk =
+        (fwStep?.metadata?.form_walk_snapshot as FormWalkResult | undefined) ?? null;
       setAnalysis({
         listing_id: detail.id,
         snapshot_id: null,
@@ -154,6 +190,7 @@ export const App: React.FC = () => {
         raw_text_preview: (detail.raw_text || "").slice(0, 600),
         extracted_features: detail.extracted_features,
         ml_result: detail.ml_result,
+        form_walk: restoredFormWalk,
         agent_trace: detail.agent_trace,
         extraction_provider: "saved_baseline",
       });
@@ -293,11 +330,14 @@ export const App: React.FC = () => {
           <div className="main-grid">
             <InputHub
               loading={analyzing}
+              walkProgress={walkProgress}
               onAnalyzeTextOrUrl={handleAnalyzeTextOrUrl}
               onAnalyzePdf={handleAnalyzePdf}
             />
             <RiskGauge analysis={analysis} />
           </div>
+
+          {analysis?.form_walk && <FormWalkTimeline formWalk={analysis.form_walk} />}
 
           {analysis && (
             <div className="results-grid">
