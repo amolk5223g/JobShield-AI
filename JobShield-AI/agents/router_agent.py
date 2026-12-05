@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import re
 from typing import Optional
-from urllib.parse import urlparse
 
 from agents.schemas import RouterDecision
+from utils.url_validator import validate_and_normalize_url
 
-_URL_RE = re.compile(r"^https?://[^\s]+$", re.IGNORECASE)
-_BARE_DOMAIN_RE = re.compile(r"^(?:www\.)?[a-z0-9-]+(?:\.[a-z]{2,})+(?:/.*)?$", re.IGNORECASE)
+_URL_HINT_RE = re.compile(
+    r"^(?:[a-z][a-z0-9+.-]*://|(?:javascript|data|mailto|file|ftp|http|https|htps):)",
+    re.IGNORECASE,
+)
 
 
 class RouterAgent:
@@ -17,15 +19,17 @@ class RouterAgent:
 
     @staticmethod
     def normalize_url(candidate: str) -> Optional[str]:
-        s = (candidate or "").strip()
-        if not s or "\n" in s or " " in s:
-            return None
-        if _URL_RE.match(s):
-            parsed = urlparse(s)
-            return s if parsed.netloc else None
-        if _BARE_DOMAIN_RE.match(s):
-            return f"https://{s}"
-        return None
+        res = validate_and_normalize_url(candidate)
+        return res.normalized_url if res.is_valid else None
+
+    @staticmethod
+    def _looks_like_single_line_url_attempt(cleaned: str) -> bool:
+        if not cleaned or "\n" in cleaned or " " in cleaned:
+            return False
+        if _URL_HINT_RE.match(cleaned):
+            return True
+        val = validate_and_normalize_url(cleaned)
+        return val.is_valid
 
     def route(
         self,
@@ -61,24 +65,28 @@ class RouterAgent:
             )
 
         if mode == "url" or (url and url.strip()):
-            norm = self.normalize_url(url or text or "")
-            if not norm:
-                raise ValueError("Invalid URL supplied. Please enter a valid http(s) URL.")
+            raw_candidate = (url or text or "").strip()
+            if not raw_candidate:
+                raise ValueError("Please provide a job URL, upload a PDF, or paste posting text.")
+            val = validate_and_normalize_url(raw_candidate)
             return RouterDecision(
                 input_type="url",
-                normalized_url=norm,
-                reason="Valid URL detected; routing to Link Reader Agent.",
+                normalized_url=val.normalized_url or raw_candidate,
+                reason=(
+                    "Valid URL syntax detected; routing to Domain & Website Verification Gate."
+                    if val.is_valid
+                    else "URL syntax failed pre-check; routing to URL Verification Gate to halt AI scoring."
+                ),
             )
 
         cleaned_text = (text or "").strip()
-        if mode == "auto" and cleaned_text:
-            maybe_url = self.normalize_url(cleaned_text)
-            if maybe_url:
-                return RouterDecision(
-                    input_type="url",
-                    normalized_url=maybe_url,
-                    reason="Single URL detected in input; routing to Link Reader Agent.",
-                )
+        if mode == "auto" and cleaned_text and self._looks_like_single_line_url_attempt(cleaned_text):
+            val = validate_and_normalize_url(cleaned_text)
+            return RouterDecision(
+                input_type="url",
+                normalized_url=val.normalized_url or cleaned_text,
+                reason="URL-like single-line input detected; routing to URL Verification Gate.",
+            )
 
         if not cleaned_text:
             raise ValueError("Please provide a job URL, upload a PDF, or paste posting text.")

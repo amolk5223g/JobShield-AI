@@ -200,7 +200,8 @@ class DatabaseManager:
         listing_id = str(uuid.uuid4())
         snapshot_id = str(uuid.uuid4())
         now = _now_iso()
-        fraud_prob = float(ml_result.get("fraud_probability", 0.0))
+        raw_prob = ml_result.get("fraud_probability")
+        fraud_prob = float(raw_prob) if raw_prob is not None else 0.0
         risk_cat = str(ml_result.get("risk_category", "Low Risk"))
         pred = str(ml_result.get("prediction", "Legitimate"))
 

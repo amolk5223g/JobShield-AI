@@ -1,6 +1,60 @@
-export type RiskCategory = "Low Risk" | "Medium Risk" | "High Risk";
-export type PredictionLabel = "Legitimate" | "Fraudulent";
+export type RiskCategory = "Low Risk" | "Medium Risk" | "High Risk" | "Unverified";
+export type PredictionLabel = "Legitimate" | "Fraudulent" | "Unverified";
 export type DriftSeverity = "None" | "Low" | "Moderate" | "Critical";
+export type URLClassificationStatus =
+  | "JOB_RELATED"
+  | "NOT_A_JOB_URL"
+  | "JOB_RELEVANCE_UNCONFIRMED"
+  | "NOT_PERFORMED";
+
+export interface URLClassificationResult {
+  status: URLClassificationStatus;
+  is_job_related?: boolean | null;
+  website_category: string;
+  category_label: string;
+  confidence: number;
+  title: string;
+  message: string;
+  signals: string[];
+  matched_domain?: string | null;
+}
+
+export type URLVerificationStatus =
+  | "VALID_AND_ACCESSIBLE"
+  | "INVALID_URL"
+  | "DOMAIN_NOT_FOUND"
+  | "PAGE_NOT_FOUND"
+  | "WEBSITE_UNREACHABLE"
+  | "SSL_VERIFICATION_FAILED"
+  | "VERIFICATION_INCONCLUSIVE"
+  | "NOT_PERFORMED"
+  | "PENDING";
+
+export interface URLVerificationResult {
+  status: URLVerificationStatus;
+  is_valid: boolean;
+  domain_exists: boolean;
+  website_accessible: boolean;
+  http_status?: number | null;
+  normalized_url?: string | null;
+  final_url?: string | null;
+  domain?: string | null;
+  resolved_ips: string[];
+  redirects_followed: number;
+  ssrf_blocked: boolean;
+  captcha_detected: boolean;
+  ssl_error?: string | null;
+  title: string;
+  status_label: string;
+  message: string;
+}
+
+export interface JobAnalysisStatus {
+  status: "COMPLETED" | "NOT_PERFORMED";
+  legitimacy: "LEGITIMATE" | "FRAUDULENT" | "UNVERIFIED";
+  risk_score?: number | null;
+  reason?: string | null;
+}
 
 export interface ModelIndicator {
   feature: string;
@@ -12,8 +66,8 @@ export interface ModelIndicator {
 
 export interface MLPredictionResult {
   prediction: PredictionLabel;
-  fraud_probability: number;
-  legitimate_probability: number;
+  fraud_probability: number | null;
+  legitimate_probability: number | null;
   risk_category: RiskCategory;
   threshold: number;
   model_version: string;
@@ -115,6 +169,9 @@ export interface AnalysisResponse {
   raw_text_preview: string;
   extracted_features: Record<string, unknown>;
   ml_result: MLPredictionResult;
+  url_classification?: URLClassificationResult | null;
+  url_verification?: URLVerificationResult | null;
+  job_analysis?: JobAnalysisStatus | null;
   form_walk?: FormWalkResult | null;
   agent_trace: AgentStepTrace[];
   extraction_provider: string;

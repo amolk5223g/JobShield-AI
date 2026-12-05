@@ -65,27 +65,41 @@ export const RiskGauge: React.FC<RiskGaugeProps> = ({ analysis }) => {
     );
   }
 
-  const { ml_result: ml, agent_trace: trace } = analysis;
-  const probPct = Math.round(ml.fraud_probability * 1000) / 10;
+  const { ml_result: ml, agent_trace: trace, job_analysis: jobAnalysis } = analysis;
+  const isUnverified =
+    ml.prediction === "Unverified" ||
+    ml.fraud_probability === null ||
+    jobAnalysis?.status === "NOT_PERFORMED";
+
+  const probPct = ml.fraud_probability !== null ? Math.round(ml.fraud_probability * 1000) / 10 : null;
   const thresholdPct = Math.round(ml.threshold * 1000) / 10;
-  const filledTicks = Math.max(1, Math.min(20, Math.round((ml.fraud_probability || 0) * 20)));
+  const filledTicks =
+    ml.fraud_probability !== null
+      ? Math.max(1, Math.min(20, Math.round(ml.fraud_probability * 20)))
+      : 0;
 
-  const badgeClass =
-    ml.risk_category === "High Risk"
-      ? "badge-high"
-      : ml.risk_category === "Medium Risk"
-      ? "badge-med"
-      : "badge-low";
+  const badgeClass = isUnverified
+    ? "badge-neutral"
+    : ml.risk_category === "High Risk"
+    ? "badge-high"
+    : ml.risk_category === "Medium Risk"
+    ? "badge-med"
+    : "badge-low";
 
-  const heroBoxClass =
-    ml.risk_category === "High Risk" ? "hero-orange-card" : "hero-gold-card";
+  const heroBoxClass = isUnverified
+    ? "hero-neutral-card"
+    : ml.risk_category === "High Risk"
+    ? "hero-orange-card"
+    : "hero-gold-card";
 
   return (
     <section className="card">
       <div className="card-header">
         <div>
           <h2 className="card-title">
-            {ml.prediction === "Fraudulent" ? (
+            {isUnverified ? (
+              <AlertTriangle size={18} color="#d97706" />
+            ) : ml.prediction === "Fraudulent" ? (
               <ShieldAlert size={18} color="#ff4d00" />
             ) : (
               <CheckCircle2 size={18} color="#10b981" />
@@ -98,7 +112,9 @@ export const RiskGauge: React.FC<RiskGaugeProps> = ({ analysis }) => {
             <span className="mono">{analysis.extraction_provider}</span>
           </p>
         </div>
-        <span className={`badge ${badgeClass}`}>{ml.risk_category}</span>
+        <span className={`badge ${badgeClass}`}>
+          {isUnverified ? "Unverified" : ml.risk_category}
+        </span>
       </div>
 
       {/* 3 Telemetry Status Tiles matching SOFT / FUEL / TEMP */}
@@ -139,11 +155,17 @@ export const RiskGauge: React.FC<RiskGaugeProps> = ({ analysis }) => {
             className="display"
             style={{ fontSize: 12, fontWeight: 800, textTransform: "uppercase", opacity: 0.85 }}
           >
-            Fraud Probability
+            {isUnverified ? "AI Risk Score" : "Fraud Probability"}
           </div>
           <div className="hero-big-num" style={{ marginTop: 4 }}>
-            {probPct.toFixed(1)}
-            <span style={{ fontSize: 22, marginLeft: 3 }}>%</span>
+            {probPct !== null ? (
+              <>
+                {probPct.toFixed(1)}
+                <span style={{ fontSize: 22, marginLeft: 3 }}>%</span>
+              </>
+            ) : (
+              <span style={{ fontSize: 30 }}>N/A</span>
+            )}
           </div>
           <div className="tick-bar" aria-label="Probability meter">
             {Array.from({ length: 20 }).map((_, idx) => (
@@ -163,22 +185,28 @@ export const RiskGauge: React.FC<RiskGaugeProps> = ({ analysis }) => {
 
         <div className="hero-neutral-card" style={{ display: "flex", flexDirection: "column", justifyContent: "center", alignItems: "center", textAlign: "center" }}>
           <div className="display" style={{ fontSize: 12, fontWeight: 800, textTransform: "uppercase", color: "var(--text-muted)" }}>
-            ML Verdict
+            Job Legitimacy
           </div>
           <div
             className="display"
             style={{
-              fontSize: 30,
+              fontSize: isUnverified ? 24 : 30,
               fontWeight: 800,
               textTransform: "uppercase",
-              color: ml.prediction === "Fraudulent" ? "var(--racing-orange)" : "#065f46",
+              color: isUnverified
+                ? "#d97706"
+                : ml.prediction === "Fraudulent"
+                ? "var(--racing-orange)"
+                : "#065f46",
               marginTop: 2,
             }}
           >
-            {ml.prediction}
+            {isUnverified ? "UNVERIFIED" : ml.prediction}
           </div>
           <div className="mono" style={{ fontSize: 11.5, color: "var(--text-secondary)", marginTop: 2 }}>
-            Legit: {(ml.legitimate_probability * 100).toFixed(1)}%
+            {isUnverified || ml.legitimate_probability === null
+              ? "Analysis Not Performed"
+              : `Legit: ${(ml.legitimate_probability * 100).toFixed(1)}%`}
           </div>
         </div>
       </div>

@@ -6,6 +6,13 @@ from datetime import datetime
 from typing import Any, Literal, Optional
 from pydantic import BaseModel, Field, field_validator
 
+from services.verification_types import (
+    URLClassificationResult,
+    URLClassificationStatus,
+    URLVerificationResult,
+    URLVerificationStatus,
+)
+
 
 class ExtractedPostingFeatures(BaseModel):
     """Exact 28 raw fields accepted by ml.predict.predict_job(posting)."""
@@ -80,13 +87,13 @@ class ModelIndicator(BaseModel):
 
 
 class MLPredictionResult(BaseModel):
-    prediction: Literal["Legitimate", "Fraudulent"]
-    fraud_probability: float
-    legitimate_probability: float
-    risk_category: Literal["Low Risk", "Medium Risk", "High Risk"]
-    threshold: float
-    model_version: str
-    input_completeness: float
+    prediction: Literal["Legitimate", "Fraudulent", "Unverified"]
+    fraud_probability: Optional[float] = None
+    legitimate_probability: Optional[float] = None
+    risk_category: Literal["Low Risk", "Medium Risk", "High Risk", "Unverified"]
+    threshold: float = 0.6993706822395325
+    model_version: str = "1.0"
+    input_completeness: float = 0.0
     warnings: list[str] = Field(default_factory=list)
     model_indicators: list[ModelIndicator] = Field(default_factory=list)
     input_signals: list[str] = Field(default_factory=list)
@@ -274,6 +281,13 @@ class ReportRequest(BaseModel):
     evidence: dict[str, Any] = Field(default_factory=dict)
 
 
+class JobAnalysisStatus(BaseModel):
+    status: Literal["COMPLETED", "NOT_PERFORMED"]
+    legitimacy: Literal["LEGITIMATE", "FRAUDULENT", "UNVERIFIED"]
+    risk_score: Optional[float] = None
+    reason: Optional[str] = None
+
+
 class AnalysisResponse(BaseModel):
     listing_id: Optional[str] = None
     snapshot_id: Optional[str] = None
@@ -284,6 +298,9 @@ class AnalysisResponse(BaseModel):
     raw_text_preview: str = ""
     extracted_features: dict[str, Any]
     ml_result: MLPredictionResult
+    url_classification: Optional[URLClassificationResult] = None
+    url_verification: Optional[URLVerificationResult] = None
+    job_analysis: Optional[JobAnalysisStatus] = None
     form_walk: Optional[FormWalkResult] = None
     agent_trace: list[AgentStepTrace] = Field(default_factory=list)
     extraction_provider: str = "deterministic"

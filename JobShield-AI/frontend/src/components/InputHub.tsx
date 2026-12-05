@@ -42,6 +42,11 @@ interface InputHubProps {
     company?: string;
     nonce: number;
   } | null;
+  focusSignal?: {
+    mode: "url" | "text";
+    clearUrl?: boolean;
+    nonce: number;
+  } | null;
   onAnalyzeTextOrUrl: (payload: {
     mode: "url" | "text";
     url?: string;
@@ -93,6 +98,7 @@ export const InputHub: React.FC<InputHubProps> = ({
   loading,
   walkProgress,
   externalUrlDraft,
+  focusSignal,
   onAnalyzeTextOrUrl,
   onAnalyzePdf,
 }) => {
@@ -105,6 +111,7 @@ export const InputHub: React.FC<InputHubProps> = ({
   const [pdfFile, setPdfFile] = useState<File | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const urlInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (!externalUrlDraft) return;
@@ -113,6 +120,17 @@ export const InputHub: React.FC<InputHubProps> = ({
     if (externalUrlDraft.title) setTitle(externalUrlDraft.title);
     if (externalUrlDraft.company) setCompany(externalUrlDraft.company);
   }, [externalUrlDraft]);
+
+  useEffect(() => {
+    if (!focusSignal) return;
+    setTab(focusSignal.mode);
+    if (focusSignal.clearUrl) {
+      setUrl("");
+    }
+    if (focusSignal.mode === "url") {
+      setTimeout(() => urlInputRef.current?.focus(), 0);
+    }
+  }, [focusSignal]);
 
   const detectedAts = useMemo(() => detectAtsDomain(url), [url]);
   const effectiveDeepWalk = detectedAts ? false : deepFormWalk;
@@ -236,8 +254,13 @@ export const InputHub: React.FC<InputHubProps> = ({
           <div style={{ marginBottom: 14 }}>
             <label className="label">Job Listing / Application URL</label>
             <input
+              ref={urlInputRef}
               className="input"
-              type="url"
+              type="text"
+              inputMode="url"
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
               placeholder="https://company.com/careers/internship"
               value={url}
               onChange={(e) => setUrl(e.target.value)}

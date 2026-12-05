@@ -80,7 +80,9 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
                 ? "badge-high"
                 : item.risk_category === "Medium Risk"
                 ? "badge-med"
-                : "badge-low";
+                : item.risk_category === "Low Risk"
+                ? "badge-low"
+                : "badge-neutral";
             return (
               <div
                 key={item.id}

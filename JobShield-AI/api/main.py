@@ -163,7 +163,10 @@ async def analyze_posting(
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Analysis failed: {exc}") from exc
 
-    if req.save_baseline:
+    should_save = req.save_baseline and not (
+        resp.job_analysis and resp.job_analysis.status == "NOT_PERFORMED"
+    )
+    if should_save:
         _persist_baseline(resp, raw_text, user_id=current_user["id"] if current_user else None)
 
     return resp
@@ -194,7 +197,10 @@ async def analyze_posting_stream(
                 deep_form_walk=req.deep_form_walk,
                 on_progress=_on_progress,
             )
-            if req.save_baseline:
+            should_save = req.save_baseline and not (
+                resp.job_analysis and resp.job_analysis.status == "NOT_PERFORMED"
+            )
+            if should_save:
                 _persist_baseline(resp, raw_text, user_id=uid)
             await queue.put(
                 json.dumps({"type": "result", "data": resp.model_dump(mode="json")}) + "\n"

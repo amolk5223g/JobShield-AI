@@ -21,6 +21,8 @@ import { IndicatorsPanel } from "./components/IndicatorsPanel";
 import { InputHub, type WalkProgressState } from "./components/InputHub";
 import { ProfileWorkspace } from "./components/ProfileWorkspace";
 import { RiskGauge } from "./components/RiskGauge";
+import { UrlClassificationCard } from "./components/UrlClassificationCard";
+import { UrlVerificationCard } from "./components/UrlVerificationCard";
 import type {
   AnalysisResponse,
   BatchAnalysisResponse,
@@ -50,6 +52,11 @@ export const App: React.FC = () => {
     url: string;
     title?: string;
     company?: string;
+    nonce: number;
+  } | null>(null);
+  const [focusSignal, setFocusSignal] = useState<{
+    mode: "url" | "text";
+    clearUrl?: boolean;
     nonce: number;
   } | null>(null);
   const [analysis, setAnalysis] = useState<AnalysisResponse | null>(null);
@@ -425,31 +432,68 @@ export const App: React.FC = () => {
 
       {activeTab === "single" && (
         <>
-          <div className="main-grid">
-            <InputHub
-              loading={analyzing}
-              walkProgress={walkProgress}
-              externalUrlDraft={urlDraft}
-              onAnalyzeTextOrUrl={handleAnalyzeTextOrUrl}
-              onAnalyzePdf={handleAnalyzePdf}
-            />
-            <RiskGauge analysis={analysis} />
-          </div>
+          {(() => {
+            const clsStatus = analysis?.url_classification?.status;
+            const verStatus = analysis?.url_verification?.status;
+            const hasHardVerFailure =
+              verStatus === "INVALID_URL" ||
+              verStatus === "DOMAIN_NOT_FOUND" ||
+              verStatus === "PAGE_NOT_FOUND" ||
+              verStatus === "SSL_VERIFICATION_FAILED" ||
+              Boolean(analysis?.url_verification?.ssrf_blocked);
+            const hideJobRiskTelemetry =
+              clsStatus === "NOT_A_JOB_URL" ||
+              (clsStatus === "JOB_RELEVANCE_UNCONFIRMED" && !hasHardVerFailure);
 
-          {analysis?.form_walk && <FormWalkTimeline formWalk={analysis.form_walk} />}
+            return (
+              <>
+                <div className="main-grid">
+                  <InputHub
+                    loading={analyzing}
+                    walkProgress={walkProgress}
+                    externalUrlDraft={urlDraft}
+                    focusSignal={focusSignal}
+                    onAnalyzeTextOrUrl={handleAnalyzeTextOrUrl}
+                    onAnalyzePdf={handleAnalyzePdf}
+                  />
+                  <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+                    {!hasHardVerFailure && (
+                      <UrlClassificationCard
+                        analysis={analysis}
+                        onSubmitJobUrl={() => {
+                          setAnalysis(null);
+                          setFocusSignal({ mode: "url", clearUrl: true, nonce: Date.now() });
+                        }}
+                        onSwitchToText={() => {
+                          setAnalysis(null);
+                          setFocusSignal({ mode: "text", clearUrl: false, nonce: Date.now() });
+                        }}
+                      />
+                    )}
+                    {!hideJobRiskTelemetry && <UrlVerificationCard analysis={analysis} />}
+                    {!hideJobRiskTelemetry && <RiskGauge analysis={analysis} />}
+                  </div>
+                </div>
 
-          {analysis && (
-            <div className="results-grid">
-              <IndicatorsPanel analysis={analysis} />
-              <BaitAndSwitchTracker
-                analysis={analysis}
-                followUpResult={followUpResult}
-                loading={trackingDrift}
-                onSubmitFollowUp={handleFollowUp}
-                onReportScam={handleReportScam}
-              />
-            </div>
-          )}
+                {!hideJobRiskTelemetry && analysis?.form_walk && (
+                  <FormWalkTimeline formWalk={analysis.form_walk} />
+                )}
+
+                {!hideJobRiskTelemetry && analysis && (
+                  <div className="results-grid">
+                    <IndicatorsPanel analysis={analysis} />
+                    <BaitAndSwitchTracker
+                      analysis={analysis}
+                      followUpResult={followUpResult}
+                      loading={trackingDrift}
+                      onSubmitFollowUp={handleFollowUp}
+                      onReportScam={handleReportScam}
+                    />
+                  </div>
+                )}
+              </>
+            );
+          })()}
         </>
       )}
 

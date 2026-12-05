@@ -13,7 +13,28 @@ export const IndicatorsPanel: React.FC<IndicatorsPanelProps> = ({ analysis }) =>
     return null;
   }
 
-  const { ml_result: ml, extracted_features: features } = analysis;
+  const { ml_result: ml, extracted_features: features, job_analysis: jobAnalysis } = analysis;
+  if (ml.prediction === "Unverified" || jobAnalysis?.status === "NOT_PERFORMED") {
+    return (
+      <section className="card">
+        <div className="card-header">
+          <div>
+            <h2 className="card-title">
+              <BarChart3 size={18} color="#d97706" />
+              AI Scam Analysis Not Performed
+            </h2>
+            <p className="card-subtitle">
+              ML scoring and feature extraction were stopped because URL verification did not pass.
+            </p>
+          </div>
+        </div>
+        <div className="signal-item">
+          <AlertCircle size={15} style={{ flexShrink: 0, marginTop: 2 }} />
+          <span>{ml.disclaimer}</span>
+        </div>
+      </section>
+    );
+  }
   const maxContrib = Math.max(
     1,
     ...ml.model_indicators.map((m) => Math.abs(m.log_odds_contribution))

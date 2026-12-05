@@ -12,8 +12,11 @@ from urllib.parse import urljoin, urlparse
 import httpx
 from bs4 import BeautifulSoup
 
-from agents.schemas import LinkExtractionResult
+from agents.schemas import LinkExtractionResult, URLClassificationResult, URLVerificationResult
 from agents.url_security import validate_url_ssrf_async
+from services.job_url_classifier import classify_job_url
+from services.website_checker import verify_url_end_to_end
+from utils.url_validator import validate_and_normalize_url
 
 _EMAIL_RE = re.compile(r"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}")
 _FREE_EMAIL_DOMAINS = {
@@ -214,22 +217,68 @@ class LinkReaderAgent:
             return "", None
         return "", None
 
-    async def read(self, url: str) -> LinkExtractionResult:
-        parsed = urlparse(url)
-        domain = _root_domain(parsed.netloc)
+    async def read(
+        self,
+        url: str,
+        *,
+        preverified: Optional[URLVerificationResult] = None,
+        preclassified: Optional[URLClassificationResult] = None,
+    ) -> LinkExtractionResult:
+        if preclassified is None:
+            syntax = validate_and_normalize_url(url)
+            if not syntax.is_valid or not syntax.normalized_url:
+                return LinkExtractionResult(
+                    url=url,
+                    domain=None,
+                    website_available=0,
+                    source_method="unverified",
+                    warnings=[syntax.message],
+                )
+            cls_res, probe_ver = await classify_job_url(
+                syntax.normalized_url,
+                allowed_test_origins=self.allowed_test_origins,
+            )
+            if cls_res.status != "JOB_RELATED":
+                return LinkExtractionResult(
+                    url=syntax.normalized_url,
+                    domain=syntax.hostname,
+                    website_available=0,
+                    source_method="non_job_rejected",
+                    warnings=[cls_res.message],
+                )
+            if preverified is None and probe_ver is not None:
+                preverified = probe_ver
+
+        verification = preverified or await verify_url_end_to_end(
+            url, allowed_test_origins=self.allowed_test_origins
+        )
+        effective_url = verification.final_url or verification.normalized_url or url
+        parsed = urlparse(effective_url)
+        domain = _root_domain(parsed.netloc) or verification.domain or ""
         warnings: list[str] = []
 
+        if verification.status != "VALID_AND_ACCESSIBLE":
+            return LinkExtractionResult(
+                url=effective_url,
+                domain=domain or None,
+                website_available=0,
+                source_method="blocked" if verification.ssrf_blocked else "unverified",
+                warnings=[verification.message],
+            )
+
         ssrf = await validate_url_ssrf_async(
-            url, allowed_test_origins=self.allowed_test_origins
+            effective_url, allowed_test_origins=self.allowed_test_origins
         )
         if not ssrf.allowed:
             return LinkExtractionResult(
-                url=url,
+                url=effective_url,
                 domain=domain or None,
                 website_available=0,
                 source_method="blocked",
                 warnings=[ssrf.reason],
             )
+
+        url = effective_url
 
         is_local_test = bool(
             self.allowed_test_origins
