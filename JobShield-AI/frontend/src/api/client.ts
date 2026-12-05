@@ -1,17 +1,54 @@
 import type {
   AnalysisResponse,
+  AuthResponse,
   BatchAnalysisResponse,
   FollowUpResponse,
   ForensicAnalysisResponse,
   HealthResponse,
+  JobRecommendationsResponse,
   ListingDetail,
   ListingSummary,
+  ProfileMeResponse,
+  ResumeRecord,
 } from "../types/jobshield";
 
 const API_BASE = String(import.meta.env.VITE_API_BASE ?? "").trim().replace(/\/+$/, "");
+const TOKEN_STORAGE_KEY = "jobshield_auth_token";
+
+export function getAuthToken(): string | null {
+  try {
+    return localStorage.getItem(TOKEN_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setAuthToken(token: string | null): void {
+  try {
+    if (token) {
+      localStorage.setItem(TOKEN_STORAGE_KEY, token);
+    } else {
+      localStorage.removeItem(TOKEN_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage failures
+  }
+}
+
+function withAuthHeaders(headers?: HeadersInit): Headers {
+  const merged = new Headers(headers);
+  const token = getAuthToken();
+  if (token && !merged.has("Authorization")) {
+    merged.set("Authorization", `Bearer ${token}`);
+  }
+  return merged;
+}
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, init);
+  const res = await fetch(`${API_BASE}${path}`, {
+    ...init,
+    headers: withAuthHeaders(init?.headers),
+  });
   if (!res.ok) {
     let detail = `Request failed (${res.status})`;
     try {
@@ -60,7 +97,7 @@ export const apiClient = {
   ): Promise<AnalysisResponse> {
     const res = await fetch(`${API_BASE}/api/analyze/stream`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: withAuthHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(payload),
     });
     if (!res.ok) {
@@ -197,5 +234,101 @@ export const apiClient = {
 
   batchSampleUrl(): string {
     return `${API_BASE}/api/templates/batch-sample.csv`;
+  },
+
+  register(payload: {
+    full_name: string;
+    email: string;
+    password: string;
+  }): Promise<AuthResponse> {
+    return request<AuthResponse>("/api/auth/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  login(payload: { email: string; password: string }): Promise<AuthResponse> {
+    return request<AuthResponse>("/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getMe(): Promise<ProfileMeResponse> {
+    return request<ProfileMeResponse>("/api/auth/me");
+  },
+
+  updateProfile(payload: {
+    full_name?: string;
+    headline?: string;
+    location?: string;
+    target_roles?: string[];
+    skills?: string[];
+  }): Promise<ProfileMeResponse> {
+    return request<ProfileMeResponse>("/api/profile", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  changePassword(payload: {
+    current_password: string;
+    new_password: string;
+  }): Promise<{ updated: boolean }> {
+    return request<{ updated: boolean }>("/api/auth/change-password", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  uploadResumeFile(file: File): Promise<ResumeRecord> {
+    const form = new FormData();
+    form.append("file", file);
+    return request<ResumeRecord>("/api/resume", {
+      method: "POST",
+      body: form,
+    });
+  },
+
+  saveResumeText(payload: {
+    raw_text: string;
+    filename?: string;
+  }): Promise<ResumeRecord> {
+    return request<ResumeRecord>("/api/resume/text", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getResume(): Promise<ResumeRecord | null> {
+    return request<ResumeRecord | null>("/api/resume");
+  },
+
+  deleteResume(): Promise<{ deleted: boolean }> {
+    return request<{ deleted: boolean }>("/api/resume", {
+      method: "DELETE",
+    });
+  },
+
+  recommendJobs(payload: {
+    role_override?: string;
+    location_override?: string;
+    work_mode?: "any" | "remote" | "onsite" | "hybrid";
+    max_results?: number;
+  }): Promise<JobRecommendationsResponse> {
+    return request<JobRecommendationsResponse>("/api/jobs/recommend", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getSavedJobRecommendations(): Promise<JobRecommendationsResponse> {
+    return request<JobRecommendationsResponse>("/api/jobs/recommendations");
   },
 };

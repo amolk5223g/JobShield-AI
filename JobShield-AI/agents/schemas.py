@@ -365,3 +365,118 @@ class BatchAnalysisResponse(BaseModel):
     processing_time_ms: int
     ml_inference_ms: float
     rows: list[BatchRowResult] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# Auth, User Profile, Resume & AI Job Recommendations
+# ---------------------------------------------------------------------------
+
+
+class RegisterRequest(BaseModel):
+    full_name: str = Field(min_length=2, max_length=120)
+    email: str = Field(min_length=5, max_length=200)
+    password: str = Field(min_length=6, max_length=200)
+
+
+class LoginRequest(BaseModel):
+    email: str = Field(min_length=5, max_length=200)
+    password: str = Field(min_length=1, max_length=200)
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(min_length=1, max_length=200)
+    new_password: str = Field(min_length=6, max_length=200)
+
+
+class ProfileUpdateRequest(BaseModel):
+    full_name: Optional[str] = Field(default=None, min_length=2, max_length=120)
+    headline: Optional[str] = Field(default=None, max_length=180)
+    location: Optional[str] = Field(default=None, max_length=120)
+    target_roles: Optional[list[str]] = None
+    skills: Optional[list[str]] = None
+
+
+class UserProfile(BaseModel):
+    id: str
+    email: str
+    full_name: str
+    headline: str = ""
+    location: str = ""
+    target_roles: list[str] = Field(default_factory=list)
+    skills: list[str] = Field(default_factory=list)
+    created_at: Optional[str] = None
+    updated_at: Optional[str] = None
+
+
+class UserStats(BaseModel):
+    total_scans: int = 0
+    high_risk_count: int = 0
+    follow_up_count: int = 0
+    has_resume: bool = False
+
+
+class AuthResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    user: UserProfile
+
+
+class ProfileMeResponse(BaseModel):
+    user: UserProfile
+    stats: UserStats
+
+
+class ParsedResumeProfile(BaseModel):
+    summary: str = ""
+    skills: list[str] = Field(default_factory=list)
+    preferred_roles: list[str] = Field(default_factory=list)
+    experience_level: str = "Entry-Level / Intern"
+    education: str = ""
+    preferred_locations: list[str] = Field(default_factory=list)
+    search_queries: list[str] = Field(default_factory=list)
+
+
+class ResumeTextRequest(BaseModel):
+    raw_text: str = Field(min_length=30)
+    filename: str = "pasted_resume.txt"
+
+
+class ResumeRecord(BaseModel):
+    id: str
+    user_id: str
+    filename: str
+    raw_text_preview: str
+    raw_text: str
+    parsed_profile: ParsedResumeProfile
+    extraction_provider: str = "deterministic"
+    created_at: Optional[str] = None
+    updated_at: Optional[str] = None
+
+
+class JobRecommendRequest(BaseModel):
+    role_override: Optional[str] = None
+    location_override: Optional[str] = None
+    work_mode: Optional[Literal["any", "remote", "onsite", "hybrid"]] = "any"
+    max_results: int = Field(default=8, ge=1, le=15)
+
+
+class RecommendedJob(BaseModel):
+    title: str
+    company: str = "Career Portal"
+    location: str = "Unspecified"
+    work_mode: str = "Unspecified"
+    url: str
+    source_domain: str = ""
+    match_score: int = Field(ge=0, le=100)
+    matching_skills: list[str] = Field(default_factory=list)
+    missing_skills: list[str] = Field(default_factory=list)
+    match_reason: str = ""
+    snippet: str = ""
+
+
+class JobRecommendationsResponse(BaseModel):
+    recommendation_id: Optional[str] = None
+    search_queries: list[str] = Field(default_factory=list)
+    provider: str = "tavily"
+    jobs: list[RecommendedJob] = Field(default_factory=list)
+    created_at: Optional[str] = None

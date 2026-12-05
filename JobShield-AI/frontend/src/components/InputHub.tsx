@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { CheckCircle2, FileText, Globe, Loader2, Lock, ShieldCheck, Upload, Zap } from "lucide-react";
 
 const ATS_DOMAINS = [
@@ -36,6 +36,12 @@ export interface WalkProgressState {
 interface InputHubProps {
   loading: boolean;
   walkProgress?: WalkProgressState | null;
+  externalUrlDraft?: {
+    url: string;
+    title?: string;
+    company?: string;
+    nonce: number;
+  } | null;
   onAnalyzeTextOrUrl: (payload: {
     mode: "url" | "text";
     url?: string;
@@ -86,6 +92,7 @@ Send Aadhaar, PAN card, and bank account details on WhatsApp or email hr.globalt
 export const InputHub: React.FC<InputHubProps> = ({
   loading,
   walkProgress,
+  externalUrlDraft,
   onAnalyzeTextOrUrl,
   onAnalyzePdf,
 }) => {
@@ -98,6 +105,14 @@ export const InputHub: React.FC<InputHubProps> = ({
   const [pdfFile, setPdfFile] = useState<File | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!externalUrlDraft) return;
+    setTab("url");
+    setUrl(externalUrlDraft.url);
+    if (externalUrlDraft.title) setTitle(externalUrlDraft.title);
+    if (externalUrlDraft.company) setCompany(externalUrlDraft.company);
+  }, [externalUrlDraft]);
 
   const detectedAts = useMemo(() => detectAtsDomain(url), [url]);
   const effectiveDeepWalk = detectedAts ? false : deepFormWalk;

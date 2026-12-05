@@ -263,4 +263,78 @@ export interface BatchAnalysisResponse {
   rows: BatchRowResult[];
 }
 
+export interface UserProfile {
+  id: string;
+  email: string;
+  full_name: string;
+  headline: string;
+  location: string;
+  target_roles: string[];
+  skills: string[];
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export interface UserStats {
+  total_scans: number;
+  high_risk_count: number;
+  follow_up_count: number;
+  has_resume: boolean;
+}
+
+export interface AuthResponse {
+  access_token: string;
+  token_type: string;
+  user: UserProfile;
+}
+
+export interface ProfileMeResponse {
+  user: UserProfile;
+  stats: UserStats;
+}
+
+export interface ParsedResumeProfile {
+  summary: string;
+  skills: string[];
+  preferred_roles: string[];
+  experience_level: string;
+  education: string;
+  preferred_locations: string[];
+  search_queries: string[];
+}
+
+export interface ResumeRecord {
+  id: string;
+  user_id: string;
+  filename: string;
+  raw_text_preview: string;
+  raw_text: string;
+  parsed_profile: ParsedResumeProfile;
+  extraction_provider: string;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export interface RecommendedJob {
+  title: string;
+  company: string;
+  location: string;
+  work_mode: string;
+  url: string;
+  source_domain: string;
+  match_score: number;
+  matching_skills: string[];
+  missing_skills: string[];
+  match_reason: string;
+  snippet: string;
+}
+
+export interface JobRecommendationsResponse {
+  recommendation_id?: string | null;
+  search_queries: string[];
+  provider: string;
+  jobs: RecommendedJob[];
+  created_at?: string | null;
+}
+
 type intLike = number;

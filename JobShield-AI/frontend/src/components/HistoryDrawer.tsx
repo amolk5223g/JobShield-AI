@@ -5,6 +5,8 @@ import type { ListingSummary } from "../types/jobshield";
 interface HistoryDrawerProps {
   open: boolean;
   items: ListingSummary[];
+  userEmail?: string | null;
+  onOpenAuth?: () => void;
   onClose: () => void;
   onSelect: (listingId: string) => void;
   onDelete: (listingId: string) => void;
@@ -13,6 +15,8 @@ interface HistoryDrawerProps {
 export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
   open,
   items,
+  userEmail,
+  onOpenAuth,
   onClose,
   onSelect,
   onDelete,
@@ -33,7 +37,36 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
         </div>
 
         <p className="card-subtitle">
-          Click any previously analyzed job posting to reload its baseline and track follow-up drift.
+          {userEmail ? (
+            <>
+              Private history for <strong className="mono">{userEmail}</strong>. Click any posting to reload its baseline.
+            </>
+          ) : (
+            <>
+              Guest session.{" "}
+              {onOpenAuth && (
+                <button
+                  type="button"
+                  style={{
+                    background: "none",
+                    border: "none",
+                    padding: 0,
+                    color: "var(--racing-orange)",
+                    fontWeight: 700,
+                    cursor: "pointer",
+                    textDecoration: "underline",
+                  }}
+                  onClick={() => {
+                    onClose();
+                    onOpenAuth();
+                  }}
+                >
+                  Sign in
+                </button>
+              )}{" "}
+              to keep your own separate history.
+            </>
+          )}
         </p>
 
         {items.length === 0 ? (

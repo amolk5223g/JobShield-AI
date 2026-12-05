@@ -74,8 +74,22 @@ class DatabaseManager:
         try:
             conn.executescript(
                 """
+                CREATE TABLE IF NOT EXISTS users (
+                    id TEXT PRIMARY KEY,
+                    email TEXT NOT NULL UNIQUE,
+                    password_hash TEXT NOT NULL,
+                    full_name TEXT NOT NULL,
+                    headline TEXT NOT NULL DEFAULT '',
+                    location TEXT NOT NULL DEFAULT '',
+                    target_roles TEXT NOT NULL DEFAULT '[]',
+                    skills TEXT NOT NULL DEFAULT '[]',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_users_email ON users (email);
                 CREATE TABLE IF NOT EXISTS listings (
                     id TEXT PRIMARY KEY,
+                    user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
                     title TEXT NOT NULL,
                     company_name TEXT,
                     source_type TEXT NOT NULL,
@@ -127,7 +141,36 @@ class DatabaseManager:
                     evidence TEXT NOT NULL DEFAULT '{}',
                     created_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS resumes (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+                    filename TEXT NOT NULL DEFAULT 'resume.txt',
+                    raw_text TEXT NOT NULL,
+                    parsed_profile TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS job_recommendations (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    resume_id TEXT REFERENCES resumes(id) ON DELETE SET NULL,
+                    search_query TEXT NOT NULL DEFAULT '',
+                    jobs TEXT NOT NULL DEFAULT '[]',
+                    provider TEXT NOT NULL DEFAULT 'tavily',
+                    created_at TEXT NOT NULL
+                );
                 """
+            )
+            cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(listings)").fetchall()
+            }
+            if "user_id" not in cols:
+                conn.execute(
+                    "ALTER TABLE listings ADD COLUMN user_id TEXT REFERENCES users(id) ON DELETE CASCADE"
+                )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_listings_user_id ON listings (user_id, created_at DESC)"
             )
             conn.commit()
         finally:
@@ -144,6 +187,7 @@ class DatabaseManager:
     def save_listing(
         self,
         *,
+        user_id: Optional[str] = None,
         title: str,
         company_name: Optional[str],
         source_type: str,
@@ -163,6 +207,7 @@ class DatabaseManager:
         if self.backend == "postgresql":
             from psycopg2.extras import Json
 
+            pg_uid = user_id if (user_id and self._is_valid_uuid(user_id)) else None
             conn = self._pg_connect()
             try:
                 with conn:
@@ -170,13 +215,13 @@ class DatabaseManager:
                         cur.execute(
                             """
                             INSERT INTO listings (
-                                id, title, company_name, source_type, source_url, raw_text,
+                                id, user_id, title, company_name, source_type, source_url, raw_text,
                                 extracted_features, ml_result, fraud_probability, risk_category,
                                 prediction, agent_trace
-                            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                             """,
                             (
-                                listing_id, title, company_name, source_type, source_url, raw_text,
+                                listing_id, pg_uid, title, company_name, source_type, source_url, raw_text,
                                 Json(extracted_features), Json(ml_result), fraud_prob, risk_cat,
                                 pred, Json(agent_trace),
                             ),
@@ -204,13 +249,13 @@ class DatabaseManager:
                     conn.execute(
                         """
                         INSERT INTO listings (
-                            id, title, company_name, source_type, source_url, raw_text,
+                            id, user_id, title, company_name, source_type, source_url, raw_text,
                             extracted_features, ml_result, fraud_probability, risk_category,
                             prediction, agent_trace, created_at, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
-                            listing_id, title, company_name, source_type, source_url, raw_text,
+                            listing_id, user_id, title, company_name, source_type, source_url, raw_text,
                             json.dumps(extracted_features), json.dumps(ml_result), fraud_prob,
                             risk_cat, pred, json.dumps(agent_trace), now, now,
                         ),
@@ -242,7 +287,7 @@ class DatabaseManager:
         except Exception:
             return False
 
-    def get_listing(self, listing_id: str) -> Optional[dict[str, Any]]:
+    def get_listing(self, listing_id: str, user_id: Optional[str] = None) -> Optional[dict[str, Any]]:
         if self.backend == "postgresql":
             if not self._is_valid_uuid(listing_id):
                 return None
@@ -251,12 +296,25 @@ class DatabaseManager:
             conn = self._pg_connect()
             try:
                 with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                    cur.execute("SELECT * FROM listings WHERE id = %s", (listing_id,))
+                    if user_id and self._is_valid_uuid(user_id):
+                        cur.execute(
+                            "SELECT * FROM listings WHERE id = %s AND user_id = %s",
+                            (listing_id, user_id),
+                        )
+                    elif user_id is None:
+                        cur.execute(
+                            "SELECT * FROM listings WHERE id = %s AND user_id IS NULL",
+                            (listing_id,),
+                        )
+                    else:
+                        return None
                     row = cur.fetchone()
                     if not row:
                         return None
                     item = dict(row)
                     item["id"] = str(item["id"])
+                    if item.get("user_id") is not None:
+                        item["user_id"] = str(item["user_id"])
                     item["created_at"] = item["created_at"].isoformat() if item.get("created_at") else None
                     item["updated_at"] = item["updated_at"].isoformat() if item.get("updated_at") else None
 
@@ -308,7 +366,16 @@ class DatabaseManager:
         else:
             conn = self._sqlite_connect()
             try:
-                row = conn.execute("SELECT * FROM listings WHERE id = ?", (listing_id,)).fetchone()
+                if user_id is not None:
+                    row = conn.execute(
+                        "SELECT * FROM listings WHERE id = ? AND user_id = ?",
+                        (listing_id, user_id),
+                    ).fetchone()
+                else:
+                    row = conn.execute(
+                        "SELECT * FROM listings WHERE id = ? AND user_id IS NULL",
+                        (listing_id,),
+                    ).fetchone()
                 if not row:
                     return None
                 item = dict(row)
@@ -352,28 +419,49 @@ class DatabaseManager:
             finally:
                 conn.close()
 
-    def list_listings(self, limit: int = 30) -> list[dict[str, Any]]:
+    def list_listings(self, limit: int = 30, user_id: Optional[str] = None) -> list[dict[str, Any]]:
         if self.backend == "postgresql":
             from psycopg2.extras import RealDictCursor
 
             conn = self._pg_connect()
             try:
                 with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                    cur.execute(
-                        """
-                        SELECT l.id, l.title, l.company_name, l.source_type, l.source_url,
-                               l.fraud_probability, l.risk_category, l.prediction,
-                               l.created_at, l.updated_at,
-                               COUNT(f.id) AS follow_up_count,
-                               COALESCE(BOOL_OR(f.bait_and_switch_detected), FALSE) AS bait_and_switch_flagged
-                        FROM listings l
-                        LEFT JOIN follow_ups f ON f.listing_id = l.id
-                        GROUP BY l.id
-                        ORDER BY l.created_at DESC
-                        LIMIT %s
-                        """,
-                        (limit,),
-                    )
+                    if user_id and self._is_valid_uuid(user_id):
+                        cur.execute(
+                            """
+                            SELECT l.id, l.title, l.company_name, l.source_type, l.source_url,
+                                   l.fraud_probability, l.risk_category, l.prediction,
+                                   l.created_at, l.updated_at,
+                                   COUNT(f.id) AS follow_up_count,
+                                   COALESCE(BOOL_OR(f.bait_and_switch_detected), FALSE) AS bait_and_switch_flagged
+                            FROM listings l
+                            LEFT JOIN follow_ups f ON f.listing_id = l.id
+                            WHERE l.user_id = %s
+                            GROUP BY l.id
+                            ORDER BY l.created_at DESC
+                            LIMIT %s
+                            """,
+                            (user_id, limit),
+                        )
+                    elif user_id is None:
+                        cur.execute(
+                            """
+                            SELECT l.id, l.title, l.company_name, l.source_type, l.source_url,
+                                   l.fraud_probability, l.risk_category, l.prediction,
+                                   l.created_at, l.updated_at,
+                                   COUNT(f.id) AS follow_up_count,
+                                   COALESCE(BOOL_OR(f.bait_and_switch_detected), FALSE) AS bait_and_switch_flagged
+                            FROM listings l
+                            LEFT JOIN follow_ups f ON f.listing_id = l.id
+                            WHERE l.user_id IS NULL
+                            GROUP BY l.id
+                            ORDER BY l.created_at DESC
+                            LIMIT %s
+                            """,
+                            (limit,),
+                        )
+                    else:
+                        return []
                     out = []
                     for r in cur.fetchall():
                         d = dict(r)
@@ -387,21 +475,40 @@ class DatabaseManager:
         else:
             conn = self._sqlite_connect()
             try:
-                rows = conn.execute(
-                    """
-                    SELECT l.id, l.title, l.company_name, l.source_type, l.source_url,
-                           l.fraud_probability, l.risk_category, l.prediction,
-                           l.created_at, l.updated_at,
-                           COUNT(f.id) AS follow_up_count,
-                           COALESCE(MAX(f.bait_and_switch_detected), 0) AS bait_and_switch_flagged
-                    FROM listings l
-                    LEFT JOIN follow_ups f ON f.listing_id = l.id
-                    GROUP BY l.id
-                    ORDER BY l.created_at DESC
-                    LIMIT ?
-                    """,
-                    (limit,),
-                ).fetchall()
+                if user_id is not None:
+                    rows = conn.execute(
+                        """
+                        SELECT l.id, l.title, l.company_name, l.source_type, l.source_url,
+                               l.fraud_probability, l.risk_category, l.prediction,
+                               l.created_at, l.updated_at,
+                               COUNT(f.id) AS follow_up_count,
+                               COALESCE(MAX(f.bait_and_switch_detected), 0) AS bait_and_switch_flagged
+                        FROM listings l
+                        LEFT JOIN follow_ups f ON f.listing_id = l.id
+                        WHERE l.user_id = ?
+                        GROUP BY l.id
+                        ORDER BY l.created_at DESC
+                        LIMIT ?
+                        """,
+                        (user_id, limit),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        """
+                        SELECT l.id, l.title, l.company_name, l.source_type, l.source_url,
+                               l.fraud_probability, l.risk_category, l.prediction,
+                               l.created_at, l.updated_at,
+                               COUNT(f.id) AS follow_up_count,
+                               COALESCE(MAX(f.bait_and_switch_detected), 0) AS bait_and_switch_flagged
+                        FROM listings l
+                        LEFT JOIN follow_ups f ON f.listing_id = l.id
+                        WHERE l.user_id IS NULL
+                        GROUP BY l.id
+                        ORDER BY l.created_at DESC
+                        LIMIT ?
+                        """,
+                        (limit,),
+                    ).fetchall()
                 out = []
                 for r in rows:
                     d = dict(r)
@@ -576,7 +683,7 @@ class DatabaseManager:
                 conn.close()
         return report_id
 
-    def delete_listing(self, listing_id: str) -> bool:
+    def delete_listing(self, listing_id: str, user_id: Optional[str] = None) -> bool:
         if self.backend == "postgresql":
             if not self._is_valid_uuid(listing_id):
                 return False
@@ -584,7 +691,18 @@ class DatabaseManager:
             try:
                 with conn:
                     with conn.cursor() as cur:
-                        cur.execute("DELETE FROM listings WHERE id = %s", (listing_id,))
+                        if user_id and self._is_valid_uuid(user_id):
+                            cur.execute(
+                                "DELETE FROM listings WHERE id = %s AND user_id = %s",
+                                (listing_id, user_id),
+                            )
+                        elif user_id is None:
+                            cur.execute(
+                                "DELETE FROM listings WHERE id = %s AND user_id IS NULL",
+                                (listing_id,),
+                            )
+                        else:
+                            return False
                         return cur.rowcount > 0
             finally:
                 conn.close()
@@ -592,7 +710,478 @@ class DatabaseManager:
             conn = self._sqlite_connect()
             try:
                 with conn:
-                    cur = conn.execute("DELETE FROM listings WHERE id = ?", (listing_id,))
+                    if user_id is not None:
+                        cur = conn.execute(
+                            "DELETE FROM listings WHERE id = ? AND user_id = ?",
+                            (listing_id, user_id),
+                        )
+                    else:
+                        cur = conn.execute(
+                            "DELETE FROM listings WHERE id = ? AND user_id IS NULL",
+                            (listing_id,),
+                        )
                     return cur.rowcount > 0
+            finally:
+                conn.close()
+
+    # ------------------------------------------------------------------
+    # Users, Profiles, Resumes & Job Recommendations
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _normalize_user_row(raw: dict[str, Any]) -> dict[str, Any]:
+        d = dict(raw)
+        d["id"] = str(d["id"])
+        d["target_roles"] = _loads(d.get("target_roles"), [])
+        d["skills"] = _loads(d.get("skills"), [])
+        for k in ("created_at", "updated_at"):
+            val = d.get(k)
+            if hasattr(val, "isoformat"):
+                d[k] = val.isoformat()
+        return d
+
+    def create_user(self, *, email: str, password_hash: str, full_name: str) -> dict[str, Any]:
+        user_id = str(uuid.uuid4())
+        norm_email = email.strip().lower()
+        clean_name = full_name.strip() or norm_email.split("@")[0]
+        now = _now_iso()
+
+        if self.backend == "postgresql":
+            from psycopg2.extras import Json, RealDictCursor
+
+            conn = self._pg_connect()
+            try:
+                with conn:
+                    with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                        cur.execute(
+                            """
+                            INSERT INTO users (id, email, password_hash, full_name, target_roles, skills)
+                            VALUES (%s, %s, %s, %s, %s, %s)
+                            RETURNING *
+                            """,
+                            (user_id, norm_email, password_hash, clean_name, Json([]), Json([])),
+                        )
+                        return self._normalize_user_row(cur.fetchone())
+            finally:
+                conn.close()
+        else:
+            conn = self._sqlite_connect()
+            try:
+                with conn:
+                    conn.execute(
+                        """
+                        INSERT INTO users (
+                            id, email, password_hash, full_name, headline, location,
+                            target_roles, skills, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, '', '', '[]', '[]', ?, ?)
+                        """,
+                        (user_id, norm_email, password_hash, clean_name, now, now),
+                    )
+                row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+                return self._normalize_user_row(dict(row))
+            finally:
+                conn.close()
+
+    def get_user_by_email(self, email: str) -> Optional[dict[str, Any]]:
+        norm_email = (email or "").strip().lower()
+        if not norm_email:
+            return None
+        if self.backend == "postgresql":
+            from psycopg2.extras import RealDictCursor
+
+            conn = self._pg_connect()
+            try:
+                with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                    cur.execute("SELECT * FROM users WHERE LOWER(email) = %s", (norm_email,))
+                    row = cur.fetchone()
+                    return self._normalize_user_row(row) if row else None
+            finally:
+                conn.close()
+        else:
+            conn = self._sqlite_connect()
+            try:
+                row = conn.execute(
+                    "SELECT * FROM users WHERE LOWER(email) = ?", (norm_email,)
+                ).fetchone()
+                return self._normalize_user_row(dict(row)) if row else None
+            finally:
+                conn.close()
+
+    def get_user_by_id(self, user_id: str) -> Optional[dict[str, Any]]:
+        if not user_id:
+            return None
+        if self.backend == "postgresql":
+            if not self._is_valid_uuid(user_id):
+                return None
+            from psycopg2.extras import RealDictCursor
+
+            conn = self._pg_connect()
+            try:
+                with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                    cur.execute("SELECT * FROM users WHERE id = %s", (user_id,))
+                    row = cur.fetchone()
+                    return self._normalize_user_row(row) if row else None
+            finally:
+                conn.close()
+        else:
+            conn = self._sqlite_connect()
+            try:
+                row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+                return self._normalize_user_row(dict(row)) if row else None
+            finally:
+                conn.close()
+
+    def update_user_profile(
+        self,
+        user_id: str,
+        *,
+        full_name: Optional[str] = None,
+        headline: Optional[str] = None,
+        location: Optional[str] = None,
+        target_roles: Optional[list[str]] = None,
+        skills: Optional[list[str]] = None,
+    ) -> Optional[dict[str, Any]]:
+        current = self.get_user_by_id(user_id)
+        if not current:
+            return None
+        new_name = (full_name if full_name is not None else current.get("full_name") or "").strip()
+        new_headline = (headline if headline is not None else current.get("headline") or "").strip()
+        new_location = (location if location is not None else current.get("location") or "").strip()
+        new_roles = [str(r).strip() for r in (target_roles if target_roles is not None else current.get("target_roles") or []) if str(r).strip()]
+        new_skills = [str(s).strip() for s in (skills if skills is not None else current.get("skills") or []) if str(s).strip()]
+        now = _now_iso()
+
+        if self.backend == "postgresql":
+            from psycopg2.extras import Json, RealDictCursor
+
+            conn = self._pg_connect()
+            try:
+                with conn:
+                    with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                        cur.execute(
+                            """
+                            UPDATE users
+                            SET full_name = %s, headline = %s, location = %s,
+                                target_roles = %s, skills = %s, updated_at = NOW()
+                            WHERE id = %s
+                            RETURNING *
+                            """,
+                            (new_name, new_headline, new_location, Json(new_roles), Json(new_skills), user_id),
+                        )
+                        row = cur.fetchone()
+                        return self._normalize_user_row(row) if row else None
+            finally:
+                conn.close()
+        else:
+            conn = self._sqlite_connect()
+            try:
+                with conn:
+                    conn.execute(
+                        """
+                        UPDATE users
+                        SET full_name = ?, headline = ?, location = ?,
+                            target_roles = ?, skills = ?, updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (new_name, new_headline, new_location, json.dumps(new_roles), json.dumps(new_skills), now, user_id),
+                    )
+                row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+                return self._normalize_user_row(dict(row)) if row else None
+            finally:
+                conn.close()
+
+    def update_user_password(self, user_id: str, new_password_hash: str) -> bool:
+        now = _now_iso()
+        if self.backend == "postgresql":
+            if not self._is_valid_uuid(user_id):
+                return False
+            conn = self._pg_connect()
+            try:
+                with conn:
+                    with conn.cursor() as cur:
+                        cur.execute(
+                            "UPDATE users SET password_hash = %s, updated_at = NOW() WHERE id = %s",
+                            (new_password_hash, user_id),
+                        )
+                        return cur.rowcount > 0
+            finally:
+                conn.close()
+        else:
+            conn = self._sqlite_connect()
+            try:
+                with conn:
+                    cur = conn.execute(
+                        "UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?",
+                        (new_password_hash, now, user_id),
+                    )
+                    return cur.rowcount > 0
+            finally:
+                conn.close()
+
+    def get_user_stats(self, user_id: str) -> dict[str, Any]:
+        if self.backend == "postgresql":
+            if not self._is_valid_uuid(user_id):
+                return {"total_scans": 0, "high_risk_count": 0, "follow_up_count": 0, "has_resume": False}
+            conn = self._pg_connect()
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        SELECT COUNT(*),
+                               COALESCE(SUM(CASE WHEN risk_category = 'High Risk' THEN 1 ELSE 0 END), 0)
+                        FROM listings WHERE user_id = %s
+                        """,
+                        (user_id,),
+                    )
+                    total_scans, high_risk = cur.fetchone()
+                    cur.execute(
+                        """
+                        SELECT COUNT(*) FROM follow_ups f
+                        JOIN listings l ON l.id = f.listing_id
+                        WHERE l.user_id = %s
+                        """,
+                        (user_id,),
+                    )
+                    fups = cur.fetchone()[0]
+                    cur.execute("SELECT COUNT(*) FROM resumes WHERE user_id = %s", (user_id,))
+                    has_res = cur.fetchone()[0] > 0
+                    return {
+                        "total_scans": int(total_scans or 0),
+                        "high_risk_count": int(high_risk or 0),
+                        "follow_up_count": int(fups or 0),
+                        "has_resume": bool(has_res),
+                    }
+            finally:
+                conn.close()
+        else:
+            conn = self._sqlite_connect()
+            try:
+                row = conn.execute(
+                    """
+                    SELECT COUNT(*) AS total_scans,
+                           COALESCE(SUM(CASE WHEN risk_category = 'High Risk' THEN 1 ELSE 0 END), 0) AS high_risk
+                    FROM listings WHERE user_id = ?
+                    """,
+                    (user_id,),
+                ).fetchone()
+                fups = conn.execute(
+                    """
+                    SELECT COUNT(*) FROM follow_ups f
+                    JOIN listings l ON l.id = f.listing_id
+                    WHERE l.user_id = ?
+                    """,
+                    (user_id,),
+                ).fetchone()[0]
+                has_res = conn.execute(
+                    "SELECT COUNT(*) FROM resumes WHERE user_id = ?", (user_id,)
+                ).fetchone()[0] > 0
+                return {
+                    "total_scans": int(row["total_scans"] or 0),
+                    "high_risk_count": int(row["high_risk"] or 0),
+                    "follow_up_count": int(fups or 0),
+                    "has_resume": bool(has_res),
+                }
+            finally:
+                conn.close()
+
+    @staticmethod
+    def _normalize_resume_row(raw: dict[str, Any]) -> dict[str, Any]:
+        d = dict(raw)
+        d["id"] = str(d["id"])
+        d["user_id"] = str(d["user_id"])
+        d["parsed_profile"] = _loads(d.get("parsed_profile"), {})
+        for k in ("created_at", "updated_at"):
+            val = d.get(k)
+            if hasattr(val, "isoformat"):
+                d[k] = val.isoformat()
+        return d
+
+    def upsert_resume(
+        self,
+        user_id: str,
+        *,
+        filename: str,
+        raw_text: str,
+        parsed_profile: dict[str, Any],
+    ) -> dict[str, Any]:
+        resume_id = str(uuid.uuid4())
+        now = _now_iso()
+        if self.backend == "postgresql":
+            from psycopg2.extras import Json, RealDictCursor
+
+            conn = self._pg_connect()
+            try:
+                with conn:
+                    with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                        cur.execute(
+                            """
+                            INSERT INTO resumes (id, user_id, filename, raw_text, parsed_profile)
+                            VALUES (%s, %s, %s, %s, %s)
+                            ON CONFLICT (user_id) DO UPDATE SET
+                                filename = EXCLUDED.filename,
+                                raw_text = EXCLUDED.raw_text,
+                                parsed_profile = EXCLUDED.parsed_profile,
+                                updated_at = NOW()
+                            RETURNING *
+                            """,
+                            (resume_id, user_id, filename, raw_text, Json(parsed_profile)),
+                        )
+                        return self._normalize_resume_row(cur.fetchone())
+            finally:
+                conn.close()
+        else:
+            conn = self._sqlite_connect()
+            try:
+                with conn:
+                    conn.execute(
+                        """
+                        INSERT INTO resumes (id, user_id, filename, raw_text, parsed_profile, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT (user_id) DO UPDATE SET
+                            filename = excluded.filename,
+                            raw_text = excluded.raw_text,
+                            parsed_profile = excluded.parsed_profile,
+                            updated_at = excluded.updated_at
+                        """,
+                        (resume_id, user_id, filename, raw_text, json.dumps(parsed_profile), now, now),
+                    )
+                row = conn.execute("SELECT * FROM resumes WHERE user_id = ?", (user_id,)).fetchone()
+                return self._normalize_resume_row(dict(row))
+            finally:
+                conn.close()
+
+    def get_resume(self, user_id: str) -> Optional[dict[str, Any]]:
+        if not user_id:
+            return None
+        if self.backend == "postgresql":
+            if not self._is_valid_uuid(user_id):
+                return None
+            from psycopg2.extras import RealDictCursor
+
+            conn = self._pg_connect()
+            try:
+                with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                    cur.execute("SELECT * FROM resumes WHERE user_id = %s", (user_id,))
+                    row = cur.fetchone()
+                    return self._normalize_resume_row(row) if row else None
+            finally:
+                conn.close()
+        else:
+            conn = self._sqlite_connect()
+            try:
+                row = conn.execute("SELECT * FROM resumes WHERE user_id = ?", (user_id,)).fetchone()
+                return self._normalize_resume_row(dict(row)) if row else None
+            finally:
+                conn.close()
+
+    def delete_resume(self, user_id: str) -> bool:
+        if self.backend == "postgresql":
+            if not self._is_valid_uuid(user_id):
+                return False
+            conn = self._pg_connect()
+            try:
+                with conn:
+                    with conn.cursor() as cur:
+                        cur.execute("DELETE FROM resumes WHERE user_id = %s", (user_id,))
+                        return cur.rowcount > 0
+            finally:
+                conn.close()
+        else:
+            conn = self._sqlite_connect()
+            try:
+                with conn:
+                    cur = conn.execute("DELETE FROM resumes WHERE user_id = ?", (user_id,))
+                    return cur.rowcount > 0
+            finally:
+                conn.close()
+
+    @staticmethod
+    def _normalize_job_rec_row(raw: dict[str, Any]) -> dict[str, Any]:
+        d = dict(raw)
+        d["id"] = str(d["id"])
+        d["user_id"] = str(d["user_id"])
+        if d.get("resume_id") is not None:
+            d["resume_id"] = str(d["resume_id"])
+        d["jobs"] = _loads(d.get("jobs"), [])
+        val = d.get("created_at")
+        if hasattr(val, "isoformat"):
+            d["created_at"] = val.isoformat()
+        return d
+
+    def save_job_recommendations(
+        self,
+        user_id: str,
+        *,
+        resume_id: Optional[str],
+        search_query: str,
+        jobs: list[dict[str, Any]],
+        provider: str,
+    ) -> dict[str, Any]:
+        rec_id = str(uuid.uuid4())
+        now = _now_iso()
+        if self.backend == "postgresql":
+            from psycopg2.extras import Json, RealDictCursor
+
+            pg_rid = resume_id if (resume_id and self._is_valid_uuid(resume_id)) else None
+            conn = self._pg_connect()
+            try:
+                with conn:
+                    with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                        cur.execute(
+                            """
+                            INSERT INTO job_recommendations (id, user_id, resume_id, search_query, jobs, provider)
+                            VALUES (%s, %s, %s, %s, %s, %s)
+                            RETURNING *
+                            """,
+                            (rec_id, user_id, pg_rid, search_query, Json(jobs), provider),
+                        )
+                        return self._normalize_job_rec_row(cur.fetchone())
+            finally:
+                conn.close()
+        else:
+            conn = self._sqlite_connect()
+            try:
+                with conn:
+                    conn.execute(
+                        """
+                        INSERT INTO job_recommendations (id, user_id, resume_id, search_query, jobs, provider, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (rec_id, user_id, resume_id, search_query, json.dumps(jobs), provider, now),
+                    )
+                row = conn.execute(
+                    "SELECT * FROM job_recommendations WHERE id = ?", (rec_id,)
+                ).fetchone()
+                return self._normalize_job_rec_row(dict(row))
+            finally:
+                conn.close()
+
+    def get_latest_job_recommendations(self, user_id: str) -> Optional[dict[str, Any]]:
+        if not user_id:
+            return None
+        if self.backend == "postgresql":
+            if not self._is_valid_uuid(user_id):
+                return None
+            from psycopg2.extras import RealDictCursor
+
+            conn = self._pg_connect()
+            try:
+                with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                    cur.execute(
+                        "SELECT * FROM job_recommendations WHERE user_id = %s ORDER BY created_at DESC LIMIT 1",
+                        (user_id,),
+                    )
+                    row = cur.fetchone()
+                    return self._normalize_job_rec_row(row) if row else None
+            finally:
+                conn.close()
+        else:
+            conn = self._sqlite_connect()
+            try:
+                row = conn.execute(
+                    "SELECT * FROM job_recommendations WHERE user_id = ? ORDER BY created_at DESC LIMIT 1",
+                    (user_id,),
+                ).fetchone()
+                return self._normalize_job_rec_row(dict(row)) if row else None
             finally:
                 conn.close()

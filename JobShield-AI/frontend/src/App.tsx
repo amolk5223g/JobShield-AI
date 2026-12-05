@@ -1,13 +1,17 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
+  Briefcase,
   Database,
   FileSearch,
   FileSpreadsheet,
   History,
   LayoutGrid,
+  LogIn,
   ShieldCheck,
+  User as UserIcon,
 } from "lucide-react";
-import { apiClient } from "./api/client";
+import { apiClient, getAuthToken, setAuthToken } from "./api/client";
+import { AuthModal } from "./components/AuthModal";
 import { BaitAndSwitchTracker } from "./components/BaitAndSwitchTracker";
 import { BatchScanner } from "./components/BatchScanner";
 import { ForensicScanner } from "./components/ForensicScanner";
@@ -15,6 +19,7 @@ import { FormWalkTimeline } from "./components/FormWalkTimeline";
 import { HistoryDrawer } from "./components/HistoryDrawer";
 import { IndicatorsPanel } from "./components/IndicatorsPanel";
 import { InputHub, type WalkProgressState } from "./components/InputHub";
+import { ProfileWorkspace } from "./components/ProfileWorkspace";
 import { RiskGauge } from "./components/RiskGauge";
 import type {
   AnalysisResponse,
@@ -23,14 +28,30 @@ import type {
   ForensicAnalysisResponse,
   FormWalkResult,
   HealthResponse,
+  JobRecommendationsResponse,
   ListingSummary,
+  ResumeRecord,
+  UserProfile,
+  UserStats,
 } from "./types/jobshield";
 
-type WorkspaceTab = "single" | "forensic" | "batch";
+type WorkspaceTab = "single" | "forensic" | "batch" | "profile";
 
 export const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("single");
   const [health, setHealth] = useState<HealthResponse | null>(null);
+  const [user, setUser] = useState<UserProfile | null>(null);
+  const [userStats, setUserStats] = useState<UserStats | null>(null);
+  const [resume, setResume] = useState<ResumeRecord | null>(null);
+  const [recommendations, setRecommendations] = useState<JobRecommendationsResponse | null>(null);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalMode, setAuthModalMode] = useState<"login" | "register">("login");
+  const [urlDraft, setUrlDraft] = useState<{
+    url: string;
+    title?: string;
+    company?: string;
+    nonce: number;
+  } | null>(null);
   const [analysis, setAnalysis] = useState<AnalysisResponse | null>(null);
   const [forensicResult, setForensicResult] = useState<ForensicAnalysisResponse | null>(null);
   const [batchResult, setBatchResult] = useState<BatchAnalysisResponse | null>(null);
@@ -53,13 +74,65 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  const loadAccountData = useCallback(async () => {
+    if (!getAuthToken()) {
+      setUser(null);
+      setUserStats(null);
+      setResume(null);
+      setRecommendations(null);
+      return;
+    }
+    try {
+      const [me, res, recs] = await Promise.all([
+        apiClient.getMe(),
+        apiClient.getResume(),
+        apiClient.getSavedJobRecommendations(),
+      ]);
+      setUser(me.user);
+      setUserStats(me.stats);
+      setResume(res);
+      setRecommendations(recs);
+    } catch {
+      setAuthToken(null);
+      setUser(null);
+      setUserStats(null);
+      setResume(null);
+      setRecommendations(null);
+    }
+  }, []);
+
   useEffect(() => {
     apiClient
       .health()
       .then(setHealth)
       .catch(() => setHealth(null));
-    refreshListings();
-  }, [refreshListings]);
+    loadAccountData().then(() => refreshListings());
+  }, [loadAccountData, refreshListings]);
+
+  const handleAuthenticated = async (signedInUser: UserProfile) => {
+    setUser(signedInUser);
+    setAnalysis(null);
+    setFollowUpResult(null);
+    setForensicResult(null);
+    await Promise.all([loadAccountData(), refreshListings()]);
+  };
+
+  const handleLogout = async () => {
+    setAuthToken(null);
+    setUser(null);
+    setUserStats(null);
+    setResume(null);
+    setRecommendations(null);
+    setAnalysis(null);
+    setFollowUpResult(null);
+    setForensicResult(null);
+    await refreshListings();
+  };
+
+  const openAuth = (mode: "login" | "register" = "login") => {
+    setAuthModalMode(mode);
+    setAuthModalOpen(true);
+  };
 
   const handleAnalyzeTextOrUrl = async (payload: {
     mode: "url" | "text";
@@ -295,6 +368,24 @@ export const App: React.FC = () => {
           <button type="button" className="btn btn-sm" onClick={() => setDrawerOpen(true)}>
             <History size={14} /> History ({listings.length})
           </button>
+          {user ? (
+            <button
+              type="button"
+              className="btn btn-black btn-sm"
+              onClick={() => setActiveTab("profile")}
+              title={`Signed in as ${user.email}`}
+            >
+              <UserIcon size={14} /> {user.full_name.split(" ")[0]}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn btn-orange btn-sm"
+              onClick={() => openAuth("login")}
+            >
+              <LogIn size={14} /> Sign In
+            </button>
+          )}
         </div>
       </header>
 
@@ -321,6 +412,13 @@ export const App: React.FC = () => {
         >
           <FileSpreadsheet size={15} /> Batch CSV Scanner
         </button>
+        <button
+          type="button"
+          className={`nav-pill ${activeTab === "profile" ? "active" : ""}`}
+          onClick={() => setActiveTab("profile")}
+        >
+          <Briefcase size={15} /> Profile &amp; Resume Jobs
+        </button>
       </nav>
 
       {error && <div className="alert-error">{error}</div>}
@@ -331,6 +429,7 @@ export const App: React.FC = () => {
             <InputHub
               loading={analyzing}
               walkProgress={walkProgress}
+              externalUrlDraft={urlDraft}
               onAnalyzeTextOrUrl={handleAnalyzeTextOrUrl}
               onAnalyzePdf={handleAnalyzePdf}
             />
@@ -381,6 +480,39 @@ export const App: React.FC = () => {
         />
       )}
 
+      {activeTab === "profile" && (
+        <ProfileWorkspace
+          user={user}
+          stats={userStats}
+          resume={resume}
+          recommendations={recommendations}
+          onOpenAuth={openAuth}
+          onLogout={handleLogout}
+          onProfileUpdated={(u, s) => {
+            setUser(u);
+            setUserStats(s);
+          }}
+          onResumeUpdated={setResume}
+          onRecommendationsUpdated={setRecommendations}
+          onScanJobUrl={(jobUrl, jobTitle, jobCompany) => {
+            setActiveTab("single");
+            setUrlDraft({
+              url: jobUrl,
+              title: jobTitle,
+              company: jobCompany,
+              nonce: Date.now(),
+            });
+            handleAnalyzeTextOrUrl({
+              mode: "url",
+              url: jobUrl,
+              title: jobTitle,
+              company_name: jobCompany,
+              deep_form_walk: true,
+            });
+          }}
+        />
+      )}
+
       {/* Mobile Fixed Bottom Navigation Bar matching reference UI */}
       <nav className="mobile-bottom-nav" aria-label="Mobile Navigation">
         <button
@@ -409,6 +541,14 @@ export const App: React.FC = () => {
         </button>
         <button
           type="button"
+          className={`mobile-nav-btn ${activeTab === "profile" ? "active" : ""}`}
+          onClick={() => setActiveTab("profile")}
+        >
+          <Briefcase size={18} />
+          <span>Profile</span>
+        </button>
+        <button
+          type="button"
           className={`mobile-nav-btn ${drawerOpen ? "active" : ""}`}
           onClick={() => setDrawerOpen(true)}
         >
@@ -420,9 +560,18 @@ export const App: React.FC = () => {
       <HistoryDrawer
         open={drawerOpen}
         items={listings}
+        userEmail={user?.email ?? null}
+        onOpenAuth={() => openAuth("login")}
         onClose={() => setDrawerOpen(false)}
         onSelect={handleSelectListing}
         onDelete={handleDeleteListing}
+      />
+
+      <AuthModal
+        open={authModalOpen}
+        initialMode={authModalMode}
+        onClose={() => setAuthModalOpen(false)}
+        onAuthenticated={handleAuthenticated}
       />
     </div>
   );
